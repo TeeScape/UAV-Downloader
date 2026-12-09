@@ -653,7 +653,7 @@ class M3U8Crawler:
 
     def __init__(
             self, url, savepath="", silence=False, max_workers=None,
-            resolution=None, filename_template=None):
+            resolution=None, filename_template=None, organize_by_actress=None):
         self.silence = silence
         self._tsList = []
         self._key_content = None   # raw bytes of AES key
@@ -707,6 +707,12 @@ class M3U8Crawler:
         self._speed_start = 0.0
         self._last_error = None
         self._source_subtitle_evidence = ()
+        self._actresses = []
+        self._organize_by_actress = (
+            config.get_organize_by_actress()
+            if organize_by_actress is None
+            else bool(organize_by_actress)
+        )
         try:
             self._dirName = self.validate_url(url)
             if not self._dirName: return
@@ -718,8 +724,21 @@ class M3U8Crawler:
             self._temp_folder = os.path.join(self._dest_folder, self._dirName)
 
             self.get_url_infos()
+            self._actresses = list(dict.fromkeys(
+                str(name).strip() for name in (self._actresses or ())
+                if str(name or '').strip()
+            ))
             self.add_source_video_metadata({'url': self._url})
             if self.is_url_vaildate():
+                if self._organize_by_actress and self._dest_folder:
+                    actress_dir = (
+                        _sanitize_filename(self._actresses[0])
+                        if self._actresses else 'Unknown'
+                    ) or 'Unknown'
+                    self._dest_folder = os.path.join(
+                        self._dest_folder, actress_dir)
+                    self._temp_folder = os.path.join(
+                        self._dest_folder, self._dirName)
                 if self._targetName:
                     self._targetName = _sanitize_filename(self._targetName)
                     if self._filename_template == config.DEFAULT_FILENAME_TEMPLATE:
@@ -750,6 +769,8 @@ class M3U8Crawler:
     def get_url_infos(self): raise Exception("Must implement get_url_infos()")
     def target_name(self): return self._targetName
     def dest_folder(self): return self._dest_folder
+    def actresses(self): return tuple(self._actresses)
+    def primary_actress(self): return self._actresses[0] if self._actresses else ''
     def is_url_vaildate(self): return True if self._m3u8url else False
 
     def add_source_subtitle_evidence(self, evidence):
@@ -788,6 +809,32 @@ class M3U8Crawler:
                 os.makedirs(self._dest_folder, exist_ok=True)
             except OSError as exc:
                 raise StorageWriteError(self._dest_folder, exc) from exc
+        if self._targetName and getattr(self, '_actresses', None):
+            self.save_metadata()
+
+    def _get_metadata_savename(self):
+        return os.path.join(self._dest_folder, self._targetName + ".info.json")
+
+    def save_metadata(self):
+        if not self._dest_folder or not self._targetName:
+            return None
+        path = self._get_metadata_savename()
+        payload = {
+            'url': self._url,
+            'title': self._targetName,
+            'actresses': list(self._actresses),
+            'primary_actress': self.primary_actress(),
+            'image_url': self._imageUrl,
+        }
+        try:
+            import json
+            os.makedirs(self._dest_folder, exist_ok=True)
+            with open(path, 'w', encoding='utf-8') as handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
+                handle.write('\n')
+            return path
+        except OSError:
+            return None
 
     def _get_video_savename(self):
         return os.path.join(self._dest_folder, self._targetName + ".mp4")

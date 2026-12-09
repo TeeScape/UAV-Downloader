@@ -1,0 +1,189 @@
+"""Lightweight webhook notifications (Telegram / Discord / generic HTTPS) for background jobs."""
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+from pathlib import Path
+import threading
+from typing import Any
+from urllib.parse import urlsplit
+import urllib.request
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError(f'Webhook redirects are not allowed (HTTP {code})')
+
+
+def _validate_https_url(url: str) -> str:
+    text = str(url or '').strip()
+    if not text:
+        return ''
+    parsed = urlsplit(text)
+    host = (parsed.hostname or '').strip().lower()
+    if parsed.scheme != 'https' or not host or parsed.username or parsed.password:
+        raise ValueError('Webhook URL must start with https://')
+    if host in {'localhost', 'localhost.localdomain', '0.0.0.0'} or host.endswith('.local'):
+        raise ValueError('Webhook URL cannot target localhost')
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            raise ValueError('Webhook URL cannot target private or local IP addresses')
+    except ValueError as exc:
+        if 'private or local' in str(exc):
+            raise
+    return text
+
+
+class WebhookNotifier:
+    """Persisted webhook configuration + async fire-and-forget notifier."""
+
+    def __init__(self, state_dir: Path):
+        self.path = Path(state_dir) / 'notify.json'
+        self._lock = threading.RLock()
+        self._config: dict[str, Any] = {
+            'enabled': False,
+            'discord_url': '',
+            'telegram_bot_token': '',
+            'telegram_chat_id': '',
+            'generic_url': '',
+        }
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path.is_file():
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding='utf-8'))
+            if isinstance(raw, dict):
+                with self._lock:
+                    for key in self._config:
+                        if key in raw:
+                            self._config[key] = raw[key]
+        except Exception:
+            pass
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(self._config, indent=2), encoding='utf-8')
+        if os.name != 'nt':
+            os.chmod(tmp, 0o600)
+        tmp.replace(self.path)
+
+    def get_public_config(self) -> dict[str, Any]:
+        with self._lock:
+            tok = str(self._config.get('telegram_bot_token') or '')
+            return {
+                'enabled': bool(self._config.get('enabled')),
+                'discord_url': str(self._config.get('discord_url') or ''),
+                'telegram_chat_id': str(self._config.get('telegram_chat_id') or ''),
+                'telegram_configured': bool(tok and self._config.get('telegram_chat_id')),
+                'generic_url': str(self._config.get('generic_url') or ''),
+            }
+
+    def update(self, data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValueError('Expected JSON object')
+        with self._lock:
+            enabled = bool(data.get('enabled', self._config['enabled']))
+            discord = _validate_https_url(data.get('discord_url', self._config['discord_url']))
+            generic = _validate_https_url(data.get('generic_url', self._config['generic_url']))
+            tg_chat = str(data.get('telegram_chat_id', self._config['telegram_chat_id']) or '').strip()
+            tg_tok = self._config['telegram_bot_token']
+            if 'telegram_bot_token' in data:
+                new_tok = str(data.get('telegram_bot_token') or '').strip()
+                if new_tok == '__CLEAR__':
+                    tg_tok = ''
+                elif new_tok:
+                    tg_tok = new_tok
+            self._config.update({
+                'enabled': enabled,
+                'discord_url': discord,
+                'telegram_bot_token': tg_tok,
+                'telegram_chat_id': tg_chat,
+                'generic_url': generic,
+            })
+            self._save()
+            return self.get_public_config()
+
+    def _deliver_sync(self, event: str, title: str, detail: str = '', *, force: bool = False) -> list[str]:
+        with self._lock:
+            cfg = dict(self._config)
+        if not force and not cfg.get('enabled'):
+            return []
+        icon = '✅' if event == 'completed' else ('❌' if event == 'failed' else '🔔')
+        message = f'{icon} {title}' + (f'\n{detail}' if detail else '')
+        sent: list[str] = []
+        errors: list[str] = []
+
+        if cfg.get('discord_url'):
+            try:
+                _post_json(cfg['discord_url'], {'content': message})
+                sent.append('discord')
+            except Exception as exc:
+                errors.append(f'discord: {exc}')
+
+        if cfg.get('telegram_bot_token') and cfg.get('telegram_chat_id'):
+            try:
+                tg_url = f"https://api.telegram.org/bot{cfg['telegram_bot_token']}/sendMessage"
+                _post_json(tg_url, {'chat_id': cfg['telegram_chat_id'], 'text': message})
+                sent.append('telegram')
+            except Exception as exc:
+                safe_msg = str(exc).replace(str(cfg['telegram_bot_token']), '***')
+                errors.append(f'telegram: {safe_msg}')
+
+        if cfg.get('generic_url'):
+            try:
+                _post_json(cfg['generic_url'], {
+                    'event': event,
+                    'title': title,
+                    'detail': detail,
+                    'message': message,
+                })
+                sent.append('webhook')
+            except Exception as exc:
+                errors.append(f'webhook: {exc}')
+
+        if force and not sent:
+            if errors:
+                raise ValueError('; '.join(errors))
+            raise ValueError('No webhook destination configured')
+        return sent
+
+    def notify(self, event: str, title: str, detail: str = '') -> None:
+        with self._lock:
+            if not self._config.get('enabled'):
+                return
+        threading.Thread(
+            target=self._deliver_sync,
+            args=(event, title, detail),
+            daemon=True,
+            name='uav-web-notify',
+        ).start()
+
+    def send_test(self) -> list[str]:
+        return self._deliver_sync(
+            'test',
+            'UAV Downloader Web — Test Notification',
+            'Webhook notifications are configured and working.',
+            force=True,
+        )
+
+
+def _post_json(url: str, payload: dict[str, Any], timeout: float = 10.0) -> None:
+    raw = json.dumps(payload).encode('utf-8')
+    req = urllib.request.Request(
+        url,
+        data=raw,
+        headers={
+            'Content-Type': 'application/json',
+            'User-Agent': 'UAV-Downloader-Web/1.0',
+        },
+        method='POST',
+    )
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    with opener.open(req, timeout=timeout) as resp:
+        if resp.status >= 400:
+            raise ValueError(f'HTTP {resp.status}')

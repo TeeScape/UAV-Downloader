@@ -228,7 +228,7 @@ from uav_downloader.ui.translation_settings import (
 # one-file builds should be able to paint the window before importing requests,
 # FFmpeg discovery, and the subtitle runtime; those are only needed after a
 # video has finished downloading.
-_VALID_SUBTITLE_MODES = {'none', 'ja', 'en', 'zh', 'all'}
+_VALID_SUBTITLE_MODES = {'none', 'ja', 'en', 'zh', 'th', 'all'}
 
 
 def normalize_subtitle_mode(value) -> str:
@@ -1875,6 +1875,7 @@ class SmallToolWorker:
                     'transcribe_ja': 'subtitle_stage_transcribe_ja',
                     'translate_en': 'subtitle_stage_translate_en',
                     'translate_zh': 'subtitle_stage_translate_zh',
+                    'translate_th': 'subtitle_stage_translate_th',
                     'done': 'subtitle_stage_done',
                 }
 
@@ -2522,6 +2523,7 @@ class SmallToolApp(ctk.CTk):
             'ja': T('subtitle_ja'),
             'en': T('subtitle_en'),
             'zh': T('subtitle_zh'),
+            'th': T('subtitle_th'),
             'all': T('subtitle_all'),
         }.get(normalize_subtitle_mode(self._cfg.get('subtitle_mode')),
               T('subtitle_none'))
@@ -2529,7 +2531,7 @@ class SmallToolApp(ctk.CTk):
     def _subtitle_values(self) -> list[str]:
         return [
             T('subtitle_none'), T('subtitle_ja'), T('subtitle_en'),
-            T('subtitle_zh'), T('subtitle_all'),
+            T('subtitle_zh'), T('subtitle_th'), T('subtitle_all'),
         ]
 
     def _subtitle_pref_from_label(self, label: str) -> str:
@@ -2538,6 +2540,7 @@ class SmallToolApp(ctk.CTk):
             T('subtitle_ja'): 'ja',
             T('subtitle_en'): 'en',
             T('subtitle_zh'): 'zh',
+            T('subtitle_th'): 'th',
             T('subtitle_all'): 'all',
         }.get(str(label or ''), 'none')
 

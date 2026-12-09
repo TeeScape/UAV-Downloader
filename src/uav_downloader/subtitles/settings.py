@@ -24,12 +24,14 @@ from uav_downloader.core.paths import product_data_dir
 
 LOCAL = "local"
 OPENAI = "openai"
+GROQ = "groq"
 ANTHROPIC = "anthropic"
 GEMINI = "gemini"
 OPENAI_COMPATIBLE = "openai-compatible"
 PROVIDERS = (
     LOCAL,
     OPENAI,
+    GROQ,
     ANTHROPIC,
     GEMINI,
     OPENAI_COMPATIBLE,
@@ -42,6 +44,10 @@ PROVIDER_DEFAULTS = {
     OPENAI: {
         "base_url": "https://api.openai.com/v1",
         "model": "gpt-6-luna",
+    },
+    GROQ: {
+        "base_url": "https://api.groq.com/openai/v1",
+        "model": "llama-3.3-70b-versatile",
     },
     ANTHROPIC: {
         "base_url": "https://api.anthropic.com/v1",
@@ -355,6 +361,8 @@ def _environment_key(provider: str) -> str:
     ]
     if provider == OPENAI:
         names.append("OPENAI_API_KEY")
+    elif provider == GROQ:
+        names.extend(("GROQ_API_KEY", "UAV_GROQ_API_KEY"))
     elif provider == ANTHROPIC:
         names.append("ANTHROPIC_API_KEY")
     elif provider == GEMINI:

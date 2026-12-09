@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import hanime1, huangguo, jabletv, missav, supjav
+from . import av123, hanime1, huangguo, jabletv, missav, supjav
 from .legacy import sites_91porn, sites_javdb
 
 
@@ -10,6 +10,7 @@ FEATURED_SITE_CLASSES = (
     jabletv.SiteJableTV,
     jabletv.SiteJableTV_Backup,
     missav.SiteMissAV,
+    av123.Site123AV,
     supjav.SiteSupJav,
     hanime1.SiteHanime1,
     huangguo.SiteHuangguo,
@@ -56,7 +57,7 @@ def VaildateUrl(url):  # noqa: N802 - legacy API typo retained for v2 callers
 
 def create_site(
         url, savepath="", silence=False, max_workers=None,
-        resolution=None, filename_template=None):
+        resolution=None, filename_template=None, organize_by_actress=None):
     site = validate_url(url)
     if site is None:
         return None
@@ -69,15 +70,17 @@ def create_site(
         kwargs['resolution'] = resolution
     if filename_template is not None:
         kwargs['filename_template'] = filename_template
+    if organize_by_actress is not None:
+        kwargs['organize_by_actress'] = organize_by_actress
     return site(url, **kwargs)
 
 
 def CreateSite(  # noqa: N802
         url, savepath="", silence=False, max_workers=None,
-        resolution=None, filename_template=None):
+        resolution=None, filename_template=None, organize_by_actress=None):
     return create_site(
         url, savepath, silence, max_workers,
-        resolution, filename_template)
+        resolution, filename_template, organize_by_actress=organize_by_actress)
 
 
 def create_site_url_list(url, silence=False):

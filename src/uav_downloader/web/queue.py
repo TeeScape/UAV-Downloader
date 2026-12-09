@@ -19,13 +19,45 @@ from uav_downloader.core.video_identity import MISSAV_VIDEO_HOSTS
 MAX_JOBS = 1000
 MAX_STATE_BYTES = 2 * 1024 * 1024
 TERMINAL = {'completed', 'failed', 'cancelled', 'interrupted'}
+CLEARABLE = {'completed', 'cancelled'}
 STATUSES = TERMINAL | {'pending', 'running', 'cancelling'}
 QUALITIES = {'highest', 'lowest', '1080', '720', '480', '360'}
 STORAGE_STOP = 'Storage I/O failed; check the disk, then explicitly resume'
+AUTO_RETRY_DELAYS: tuple[float, ...] = (120.0, 300.0, 900.0, 1800.0, 3600.0)
+
+
+def _parse_retry_delays() -> tuple[float, ...]:
+    raw = os.environ.get('UAV_AUTO_RETRY_DELAYS', '').strip()
+    if not raw:
+        return AUTO_RETRY_DELAYS
+    if raw.lower() in {'0', 'off', 'none', 'false'}:
+        return ()
+    out: list[float] = []
+    for part in raw.split(','):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            val = float(part)
+        except ValueError:
+            continue
+        if math.isfinite(val) and val > 0:
+            out.append(val)
+    return tuple(out) if out else AUTO_RETRY_DELAYS
+
+
+def _fmt_retry_delay(seconds: float) -> str:
+    sec = max(1, int(round(seconds)))
+    if sec >= 3600 and sec % 3600 == 0:
+        return f'{sec // 3600}h'
+    if sec >= 60:
+        m, s = divmod(sec, 60)
+        return f'{m}m {s}s' if s else f'{m}m'
+    return f'{sec}s'
 
 
 def validate_job(raw):
-    if not isinstance(raw, dict) or set(raw) - {'url', 'resolution', 'max_workers', 'speed_limit_mib'}:
+    if not isinstance(raw, dict) or set(raw) - {'url', 'resolution', 'max_workers', 'speed_limit_mib', 'organize_by_actress', 'subtitle_mode'}:
         raise ValueError('Unknown job settings')
     url = raw.get('url')
     if not isinstance(url, str) or not 1 <= len(url) <= 2048 or any(ord(c) < 33 for c in url):
@@ -48,6 +80,7 @@ def validate_job(raw):
         host = parsed.hostname or ''
         host_allowed = host in MISSAV_VIDEO_HOSTS or host in (
             'jable.tv', 'fs1.app', 'jablet.com', 'jablet.tv', 'supjav.com',
+            '123av.com', 'www.123av.com',
             'hanime1.me', 'www.hanime1.me',
             'huangguoai.com', 'www.huangguoai.com')
     except (ValueError, TypeError):
@@ -57,13 +90,19 @@ def validate_job(raw):
     resolution = raw.get('resolution', 'highest')
     workers = raw.get('max_workers', 4)
     limit = raw.get('speed_limit_mib', 0)
+    organize = raw.get('organize_by_actress', False)
+    subtitle_mode = raw.get('subtitle_mode', 'none')
     if (not isinstance(resolution, str) or resolution not in QUALITIES
             or type(workers) is not int or not 1 <= workers <= 16
             or type(limit) not in (float, int) or not 0 <= limit <= 1024
-            or not math.isfinite(limit)):
+            or not math.isfinite(limit)
+            or type(organize) is not bool
+            or not isinstance(subtitle_mode, str)
+            or subtitle_mode not in {'none', 'ja', 'en', 'zh', 'th', 'all'}):
         raise ValueError('Invalid quality, worker count or speed limit')
     return {'url': url, 'resolution': resolution, 'max_workers': workers,
-            'speed_limit_mib': float(limit)}
+            'speed_limit_mib': float(limit), 'organize_by_actress': organize,
+            'subtitle_mode': subtitle_mode}
 
 
 def run_download(job, root, cancel, progress):
@@ -74,11 +113,14 @@ def run_download(job, root, cancel, progress):
     monitor = None
     try:
         site = sites.CreateSite(job['url'], str(root), silence=True,
-                                max_workers=job['max_workers'], resolution=job['resolution'])
+                                max_workers=job['max_workers'], resolution=job['resolution'],
+                                organize_by_actress=job.get('organize_by_actress', False))
         if site is not None and isinstance(getattr(site, '_last_error', None), StorageWriteError):
             raise site._last_error
         if site is None or not site.is_url_vaildate():
             raise ValueError('Video resolution failed')
+        if hasattr(site, 'actresses') and site.actresses():
+            job['actresses'] = list(site.actresses())
         # Defense in depth if a future adapter weakens its URL/identifier validator.
         for name in ('_dest_folder', '_temp_folder'):
             path = getattr(site, name, None)
@@ -97,7 +139,21 @@ def run_download(job, root, cancel, progress):
         monitor.start()
         if cancel.is_set():
             return False
-        return bool(site.start_download()) and not cancel.is_set()
+        ok = bool(site.start_download()) and not cancel.is_set()
+        subtitle_mode = job.get('subtitle_mode', 'none')
+        if ok and subtitle_mode != 'none':
+            from uav_downloader.subtitles import engine as subtitle_engine
+            video_path = site._get_video_savename()
+            progress(0, 100, 0, 'subtitle')
+            subtitle_engine.generate_subtitles(
+                video_path,
+                mode=subtitle_mode,
+                progress_callback=lambda _stage, pct: progress(
+                    0 if pct is None else pct, 100, 0, 'subtitle'),
+                cancel_check=cancel.is_set,
+                source_subtitle_evidence=site.source_subtitle_evidence(),
+            )
+        return ok
     finally:
         finished.set()
         if monitor is not None:
@@ -106,7 +162,7 @@ def run_download(job, root, cancel, progress):
 
 
 class QueueManager:
-    def __init__(self, root, state_dir, runner=None, autostart=True):
+    def __init__(self, root, state_dir, runner=None, autostart=True, retry_delays=None):
         self.root = Path(root).resolve()
         self.state_dir = Path(state_dir).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -114,6 +170,7 @@ class QueueManager:
         self.path = self.state_dir / 'queue.json'
         self._condition = threading.Condition(threading.RLock())
         self._runner = runner or run_download
+        self._retry_delays = tuple(retry_delays) if retry_delays is not None else _parse_retry_delays()
         self._jobs = []
         self._halted = False
         self._closed = False
@@ -163,15 +220,22 @@ class QueueManager:
                         and logs[-1:] == [STORAGE_STOP]):
                     job['status'] = 'failed'
                     job['logs'] = [STORAGE_STOP]
+                elif job['status'] == 'failed':
+                    rc = saved.get('retry_count', 0)
+                    nra = saved.get('next_retry_at', 0)
+                    if type(rc) is int and rc >= 0:
+                        job['retry_count'] = rc
+                    if type(nra) in (int, float) and math.isfinite(nra) and nra > 0:
+                        job['next_retry_at'] = float(nra)
                 self._jobs.append(job)
             self._halted = data['halted']
         except (ValueError, KeyError, TypeError, OSError) as exc:
             raise ValueError('Queue state is invalid; preserve it and restore a valid backup') from exc
 
-    @staticmethod
-    def _new_job(settings, identity=None):
+    def _new_job(self, settings, identity=None):
         return {**settings, 'id': identity or str(uuid.uuid4()), 'status': 'pending',
                 'done': 0, 'total': 0, 'speed_bps': 0, 'unit': 'preparing',
+                'retry_count': 0, 'max_retries': len(self._retry_delays), 'next_retry_at': 0,
                 'logs': ['queued']}
 
     def _save(self):
@@ -232,11 +296,17 @@ class QueueManager:
         with self._condition:
             job = self._find(identity)
             if job['status'] == 'pending':
+                job['next_retry_at'] = 0
                 self._event(job, 'cancelled')
             elif job['status'] in {'running', 'cancelling'}:
+                job['next_retry_at'] = 0
                 self._event(job, 'cancelling')
                 self._cancel.set()
+            elif job['status'] == 'failed' and job.get('next_retry_at', 0) > 0:
+                job['next_retry_at'] = 0
+                job['logs'] = (job['logs'] + ['Auto-retry cancelled by user'])[-30:]
             self._save()
+            self._condition.notify_all()
 
     def retry(self, identity):
         with self._condition:
@@ -244,13 +314,13 @@ class QueueManager:
             if job['status'] not in TERMINAL:
                 raise ValueError('Only finished or interrupted jobs can retry')
             self._event(job, 'pending')
-            job.update(done=0, total=0, speed_bps=0, unit='preparing')
+            job.update(done=0, total=0, speed_bps=0, unit='preparing', retry_count=0, next_retry_at=0)
             self._save()
             self._condition.notify_all()
 
     def clear(self):
         with self._condition:
-            self._jobs = [job for job in self._jobs if job['status'] not in TERMINAL]
+            self._jobs = [job for job in self._jobs if job['status'] not in CLEARABLE]
             self._save()
 
     def resume(self):
@@ -274,16 +344,48 @@ class QueueManager:
                            speed_bps=min(speed, 10**12),
                            unit=unit if unit in {'bytes', 'segments', 'preparing', 'postprocess'} else 'segments')
 
+    def _promote_due_retries_locked(self):
+        now = time.time()
+        changed = False
+        for job in self._jobs:
+            due = job.get('next_retry_at', 0)
+            if job['status'] == 'failed' and due and due <= now:
+                attempt = int(job.get('retry_count') or 1)
+                job.update(done=0, total=0, speed_bps=0, unit='preparing', next_retry_at=0)
+                self._event(job, 'pending', f'Auto-retrying (#{attempt}/{len(self._retry_delays)})')
+                changed = True
+        if changed:
+            try:
+                self._save()
+            except (OSError, ValueError):
+                self._halted = True
+
+    def _next_retry_timeout_locked(self):
+        due_times = [
+            float(j['next_retry_at'])
+            for j in self._jobs
+            if j['status'] == 'failed' and j.get('next_retry_at', 0) > 0
+        ]
+        if not due_times:
+            return None
+        return max(0.05, min(due_times) - time.time())
+
     def _work(self):
         while True:
             with self._condition:
-                self._condition.wait_for(lambda: self._closed or
-                    (not self._halted and any(j['status'] == 'pending' for j in self._jobs)))
+                while not self._closed:
+                    if not self._halted:
+                        self._promote_due_retries_locked()
+                        if not self._halted and any(j['status'] == 'pending' for j in self._jobs):
+                            break
+                    timeout = None if self._halted else self._next_retry_timeout_locked()
+                    self._condition.wait(timeout=timeout)
                 if self._closed:
                     return
                 job = next(j for j in self._jobs if j['status'] == 'pending')
                 self._cancel = threading.Event()
                 self._active = job['id']
+                job['next_retry_at'] = 0
                 self._event(job, 'running')
                 try:
                     self._save()
@@ -307,12 +409,41 @@ class QueueManager:
                 self._active = None
                 if not storage_failed and self._cancel.is_set():
                     status = detail = 'cancelled'
-                self._event(job, 'interrupted' if self._closed and not storage_failed else status, detail)
+                final_status = 'interrupted' if self._closed and not storage_failed else status
+                self._event(job, final_status, detail)
+                if final_status == 'failed' and not storage_failed and self._retry_delays:
+                    attempt = int(job.get('retry_count') or 0) + 1
+                    if attempt <= len(self._retry_delays):
+                        delay = float(self._retry_delays[attempt - 1])
+                        job['retry_count'] = attempt
+                        job['max_retries'] = len(self._retry_delays)
+                        job['next_retry_at'] = time.time() + delay
+                        job['logs'] = (
+                            job['logs']
+                            + [f'Auto-retry #{attempt}/{len(self._retry_delays)} scheduled in {_fmt_retry_delay(delay)}']
+                        )[-30:]
+                    else:
+                        job['next_retry_at'] = 0
+                        job['logs'] = (job['logs'] + ['Auto-retry limit reached; click Retry manually'])[-30:]
+                elif final_status in {'completed', 'cancelled'}:
+                    job['next_retry_at'] = 0
+                    if final_status == 'completed':
+                        job['retry_count'] = 0
                 self._halted = self._halted or storage_failed
                 try:
                     self._save()
                 except (OSError, ValueError):
                     self._halted = True
+                hist = getattr(self, '_history', None)
+                if hist is not None and final_status in {'completed', 'failed', 'cancelled'}:
+                    actress_txt = ', '.join(job.get('actresses') or [])
+                    extra = f"{job.get('resolution', 'highest')}" + (f" · {actress_txt}" if actress_txt else '')
+                    hist.record(
+                        'download',
+                        final_status,
+                        job.get('url', ''),
+                        detail=extra if final_status == 'completed' else detail,
+                    )
 
     def close(self):
         with self._condition:

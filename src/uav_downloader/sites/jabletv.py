@@ -60,6 +60,7 @@ class SiteJableTV(M3U8Crawler):
         if not parsed:
             raise Exception(f"頁面解析失敗（可能被 Cloudflare 阻擋或版面改版）: {self._url}")
         self._targetName, self._imageUrl, self._m3u8url = parsed
+        self._actresses = self._parse_actresses(htmlfile.text)
 
     @staticmethod
     def _parse_page(text):
@@ -72,6 +73,23 @@ class SiteJableTV(M3U8Crawler):
         if not (title and image and m3u8):
             return None
         return title.group(1), image.group(1), m3u8.group(0)
+
+    @staticmethod
+    def _parse_actresses(text):
+        """Extract actress names from JableTV model links."""
+        soup = BeautifulSoup(text or '', 'html.parser')
+        names = []
+        for link in soup.select('a[href*="/models/"]'):
+            span = link.select_one('span[title]')
+            img = link.select_one('img[title], img[alt]')
+            candidate = (
+                (span.get('title') if span else '')
+                or (img.get('title') or img.get('alt') if img else '')
+                or link.get_text(' ', strip=True)
+            ).strip()
+            if candidate and candidate.lower() not in {'models', 'actresses', '女優', '女优'}:
+                names.append(candidate)
+        return list(dict.fromkeys(names))
 
 
 class SiteJableTV_Backup(SiteJableTV):

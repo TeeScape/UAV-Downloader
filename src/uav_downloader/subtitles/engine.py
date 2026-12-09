@@ -32,7 +32,7 @@ import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import requests
@@ -279,7 +279,7 @@ TRANSLATION_MANIFEST_SHA256 = (
 )
 TRANSLATION_ENGINE_VERSION = (
     f'fugumt-opus-ct2-int8-v{TRANSLATION_PACK_VERSION}')
-VALID_SUBTITLE_MODES = {'none', 'ja', 'en', 'zh', 'all'}
+VALID_SUBTITLE_MODES = {'none', 'ja', 'en', 'zh', 'th', 'all'}
 VALID_RECOGNITION_QUALITIES = frozenset(RECOGNITION_PROFILES)
 
 # v1.9.1 Silero validation: 0.35 rejected silence, low-level noise, tones,
@@ -501,6 +501,7 @@ def normalize_subtitle_mode(value) -> str:
         'jp': 'ja', 'japanese': 'ja',
         'english': 'en',
         'zh-tw': 'zh', 'traditional-chinese': 'zh', 'chinese': 'zh',
+        'th-th': 'th', 'thai': 'th',
         'multi': 'all', 'multilingual': 'all',
     }
     mode = aliases.get(mode, mode)
@@ -513,7 +514,7 @@ def subtitle_languages(mode) -> tuple[str, ...]:
         return ('ja', 'en', 'zh-TW')
     if mode == 'zh':
         return ('zh-TW',)
-    if mode in ('ja', 'en'):
+    if mode in ('ja', 'en', 'th'):
         return (mode,)
     return ()
 
@@ -524,6 +525,7 @@ def subtitle_paths(video_path: str) -> dict[str, str]:
         'ja': stem + '.ja.srt',
         'en': stem + '.en.srt',
         'zh-TW': stem + '.zh-TW.srt',
+        'th': stem + '.th.srt',
     }
 
 
@@ -533,10 +535,15 @@ def parse_srt(text: str) -> list[SrtCue]:
     cues: list[SrtCue] = []
     for block in blocks:
         lines = block.split('\n')
-        if len(lines) < 3 or '-->' not in lines[1]:
+        if len(lines) < 2 or '-->' not in lines[1]:
             raise SubtitleError('Whisper produced an invalid SRT subtitle file')
+        if len(lines) == 2:
+            # openai-whisper CLI can emit a 2-line cue with empty text on silent segments.
+            continue
         cue_text = '\n'.join(lines[2:]).strip()
-        cues.append(SrtCue(lines[0].strip(), lines[1].strip(), cue_text))
+        if not cue_text:
+            continue
+        cues.append(SrtCue(str(len(cues) + 1), lines[1].strip(), cue_text))
     return cues
 
 
@@ -1372,8 +1379,111 @@ def _prepare_reazonspeech_runtime_locked(
         return installed
 
 
+def _system_whisper_model_name(profile: Optional[RecognitionProfile] = None) -> str:
+    override = str(os.environ.get('UAV_WHISPER_MODEL') or '').strip()
+    if override:
+        return override
+    active = profile or recognition_profile()
+    return {
+        'fast': 'tiny',
+        'balanced': 'base',
+        'auto': 'small',
+        'quality': 'medium',
+    }.get(getattr(active, 'quality', 'auto'), 'small')
+
+
+def _faster_whisper_available() -> bool:
+    import importlib.util
+    try:
+        return importlib.util.find_spec('faster_whisper') is not None
+    except Exception:
+        return False
+
+
+_GROQ_CONFIG_LOCK = threading.Lock()
+_groq_runtime_config: dict[str, str] = {
+    'api_key': '',
+    'model': 'whisper-large-v3-turbo',
+}
+_asr_engine_override = threading.local()
+
+GROQ_TRANSCRIBE_URL = 'https://api.groq.com/openai/v1/audio/transcriptions'
+GROQ_WHISPER_MODELS = ('whisper-large-v3-turbo', 'whisper-large-v3')
+GROQ_CHUNK_SECONDS = 900  # 15 min mono 64kbps MP3 ~= 7.2 MB (well under 25 MB limit)
+
+
+def configure_groq(api_key: Optional[str] = None, model: Optional[str] = None) -> None:
+    """Update runtime Groq API key and/or Whisper model for ASR."""
+    with _GROQ_CONFIG_LOCK:
+        if api_key is not None:
+            _groq_runtime_config['api_key'] = str(api_key).strip()
+        if model is not None:
+            cleaned = str(model).strip()
+            if cleaned in GROQ_WHISPER_MODELS:
+                _groq_runtime_config['model'] = cleaned
+
+
+def groq_api_key() -> str:
+    """Return configured Groq API key from env or runtime config."""
+    env_key = str(os.environ.get('GROQ_API_KEY') or os.environ.get('UAV_GROQ_API_KEY') or '').strip()
+    if env_key:
+        return env_key
+    with _GROQ_CONFIG_LOCK:
+        return _groq_runtime_config['api_key']
+
+
+def groq_whisper_model() -> str:
+    """Return configured Groq Whisper model name."""
+    env_model = str(os.environ.get('UAV_GROQ_WHISPER_MODEL') or '').strip()
+    if env_model in GROQ_WHISPER_MODELS:
+        return env_model
+    with _GROQ_CONFIG_LOCK:
+        return _groq_runtime_config['model'] or 'whisper-large-v3-turbo'
+
+
+def groq_available() -> bool:
+    """Return True when a Groq API key is configured."""
+    return bool(groq_api_key())
+
+
+@contextmanager
+def _asr_engine_scope(engine_override: Optional[str]):
+    prev = getattr(_asr_engine_override, 'value', None)
+    _asr_engine_override.value = str(engine_override or '').strip().lower() or None
+    try:
+        yield
+    finally:
+        _asr_engine_override.value = prev
+
+
+def active_whisper_engine(override: Optional[str] = None) -> str:
+    """Return active Whisper backend: groq, faster-whisper, openai-whisper, or bundled."""
+    scoped = getattr(_asr_engine_override, 'value', None)
+    pref = str(override or scoped or os.environ.get('UAV_WHISPER_ENGINE', 'auto')).strip().lower()
+    if pref == 'groq':
+        return 'groq'
+    if pref == 'faster-whisper':
+        return 'faster-whisper' if _faster_whisper_available() else 'openai-whisper'
+    if pref == 'openai-whisper':
+        return 'openai-whisper' if shutil.which('whisper') else 'bundled'
+    if _faster_whisper_available():
+        return 'faster-whisper'
+    if shutil.which('whisper'):
+        return 'openai-whisper'
+    return 'bundled'
+
+
 def _prepare_runtime(progress_callback: Optional[ProgressCallback],
                      cancel_check: Optional[CancelCheck]) -> tuple[str, str, str]:
+    eng = active_whisper_engine()
+    if eng == 'groq':
+        return 'groq', groq_whisper_model(), ''
+    if os.name != 'nt':
+        if eng == 'faster-whisper':
+            return 'faster-whisper', _system_whisper_model_name(), ''
+        system_whisper = shutil.which('whisper')
+        if system_whisper:
+            return system_whisper, _system_whisper_model_name(), ''
     with _interprocess_cache_lock(
             f'whisper-{WHISPER_VERSION}', cancel_check):
         return _prepare_runtime_locked(
@@ -2937,6 +3047,426 @@ def _run_reazonspeech(
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+_WHISPER_TS_RE = re.compile(
+    r'\[(?:(\d+):)?(\d{2}):(\d{2})\.\d+\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})\.\d+\]'
+)
+
+
+def parse_whisper_progress_seconds(text: str) -> Optional[float]:
+    """Return the latest end timestamp in seconds from whisper CLI output."""
+    matches = _WHISPER_TS_RE.findall(text or '')
+    if not matches:
+        return None
+    _sh, _sm, _ss, eh, em, es = matches[-1]
+    return int(eh or 0) * 3600 + int(em) * 60 + int(es)
+
+
+def _wav_duration_seconds(wav_path: str) -> float:
+    try:
+        with wave.open(wav_path, 'rb') as wf:
+            rate = wf.getframerate()
+            return (wf.getnframes() / float(rate)) if rate > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
+def _fmt_eta_short(seconds: float) -> str:
+    sec = max(0, int(seconds))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f'{h}h {m:02d}m'
+    if m:
+        return f'{m}m {s:02d}s'
+    return f'{s}s'
+
+
+def _run_system_whisper_cli(
+        exe: str, model: str, wav_path: str, output_base: str,
+        log_path: str, cancel_check: Optional[CancelCheck],
+        progress_callback: Optional[ProgressCallback] = None,
+) -> Optional[str]:
+    """Run system-installed ``openai-whisper`` CLI on macOS/Linux."""
+    _check_cancel(cancel_check)
+    out_dir = os.path.dirname(os.path.abspath(output_base))
+    os.makedirs(out_dir, exist_ok=True)
+    total_sec = _wav_duration_seconds(wav_path)
+    cmd = [
+        exe,
+        wav_path,
+        '--language', 'Japanese',
+        '--task', 'transcribe',
+        '--model', str(model or 'small'),
+        '--output_format', 'srt',
+        '--output_dir', out_dir,
+        '--fp16', 'False',
+    ]
+    _notify(progress_callback, 'transcribe_ja', 10)
+    started_at = time.monotonic()
+    last_emit = 0.0
+    last_pct = 10
+    with open(log_path, 'ab') as log_handle:
+        proc = subprocess.Popen(
+            cmd, stdout=log_handle, stderr=subprocess.STDOUT)
+        try:
+            while proc.poll() is None:
+                if cancel_check and cancel_check():
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    raise SubtitleCancelled('Subtitle generation was cancelled')
+                now = time.monotonic()
+                if total_sec > 0 and now - last_emit >= 1.0:
+                    last_emit = now
+                    try:
+                        with open(log_path, 'rb') as rf:
+                            rf.seek(0, os.SEEK_END)
+                            size = rf.tell()
+                            rf.seek(max(0, size - 4096))
+                            tail = rf.read().decode('utf-8', 'replace')
+                        pos = parse_whisper_progress_seconds(tail)
+                        if pos is not None and pos > 0:
+                            frac = min(1.0, pos / total_sec)
+                            pct = min(98, max(10, int(10 + frac * 88)))
+                            elapsed = max(1.0, now - started_at)
+                            eta = (elapsed / frac) - elapsed if frac > 0.01 else 0.0
+                            stage = f'transcribe_ja ({_fmt_eta_short(pos)} / {_fmt_eta_short(total_sec)}'
+                            if eta > 5:
+                                stage += f', ETA ~{_fmt_eta_short(eta)}'
+                            stage += ')'
+                            if pct >= last_pct:
+                                last_pct = pct
+                                _notify(progress_callback, stage, pct)
+                    except OSError:
+                        pass
+                time.sleep(0.25)
+        except BaseException:
+            if proc.poll() is None:
+                proc.kill()
+            raise
+    if proc.returncode != 0:
+        raise SubtitleError(
+            f'System whisper CLI failed with exit code {proc.returncode}')
+    wav_stem = os.path.splitext(os.path.basename(wav_path))[0]
+    produced = os.path.join(out_dir, wav_stem + '.srt')
+    if not os.path.isfile(produced):
+        return None
+    text = _read_srt_text(produced)
+    cues = parse_srt(text)
+    if not cues:
+        return None
+    destination = output_base + '.srt'
+    if os.path.abspath(produced) != os.path.abspath(destination):
+        _atomic_write_text(destination, render_srt(cues))
+    _notify(progress_callback, 'transcribe_ja', 100)
+    return destination
+
+
+def _fmt_srt_ts(seconds: float) -> str:
+    ms = max(0, int(round(seconds * 1000)))
+    h, rem = divmod(ms, 3600_000)
+    m, rem = divmod(rem, 60_000)
+    s, milli = divmod(rem, 1000)
+    return f'{h:02d}:{m:02d}:{s:02d},{milli:03d}'
+
+
+_JA_HALLUCINATION_RE = re.compile(
+    r'(?:'
+    r'ご視聴ありがとう|チャンネル登録|高評価|グッドボタン|字幕作成|字幕提供|翻訳協力'
+    r'|最後までご覧|次回もお楽しみ|おやすみなさいませ|サブスクライブ'
+    r'|amara\.org|mbc\s*뉴스|thanks\s+for\s+watching|please\s+subscribe'
+    r')',
+    re.IGNORECASE,
+)
+_PUNCT_ONLY_RE = re.compile(r'^[\s\W_。、！？…・♪♫～〜ー\-.,!?]+$')
+
+
+def is_whisper_hallucination(text: str) -> bool:
+    """Detect common Whisper Japanese/boilerplate hallucination lines."""
+    cleaned = str(text or '').strip()
+    if not cleaned or _PUNCT_ONLY_RE.match(cleaned):
+        return True
+    if _JA_HALLUCINATION_RE.search(cleaned):
+        return True
+    return False
+
+
+def _run_faster_whisper(
+        model_name: str, wav_path: str, output_base: str,
+        log_path: str, cancel_check: Optional[CancelCheck],
+        progress_callback: Optional[ProgressCallback] = None,
+) -> Optional[str]:
+    """Run CTranslate2 faster-whisper (int8 + Silero VAD + anti-hallucination tuning)."""
+    _check_cancel(cancel_check)
+    from faster_whisper import WhisperModel
+
+    out_dir = os.path.dirname(os.path.abspath(output_base))
+    os.makedirs(out_dir, exist_ok=True)
+    compute_type = os.environ.get('UAV_FASTER_WHISPER_COMPUTE', 'int8').strip() or 'int8'
+    cpu_threads = max(1, min(8, os.cpu_count() or 4))
+    _notify(progress_callback, 'transcribe_ja (loading faster-whisper)', 10)
+    model = WhisperModel(
+        str(model_name or 'large-v3-turbo'),
+        device='cpu',
+        compute_type=compute_type,
+        cpu_threads=cpu_threads,
+    )
+    total_sec = _wav_duration_seconds(wav_path)
+    segments, info = model.transcribe(
+        wav_path,
+        language='ja',
+        task='transcribe',
+        beam_size=5,
+        condition_on_previous_text=False,
+        repetition_penalty=1.15,
+        no_repeat_ngram_size=3,
+        no_speech_threshold=0.6,
+        compression_ratio_threshold=2.2,
+        log_prob_threshold=-1.0,
+        vad_filter=True,
+        vad_parameters={'min_silence_duration_ms': 600, 'speech_pad_ms': 250},
+    )
+    if total_sec <= 0 and getattr(info, 'duration', 0):
+        total_sec = float(info.duration)
+
+    cues: list[SrtCue] = []
+    started_at = time.monotonic()
+    last_emit = 0.0
+    last_pct = 10
+    last_text = ''
+    repeat_run = 0
+    for seg in segments:
+        _check_cancel(cancel_check)
+        text = str(getattr(seg, 'text', '') or '').strip()
+        start_s = max(0.0, float(getattr(seg, 'start', 0.0)))
+        end_s = max(start_s + 0.05, float(getattr(seg, 'end', start_s + 0.05)))
+        no_speech_prob = float(getattr(seg, 'no_speech_prob', 0.0) or 0.0)
+        avg_logprob = float(getattr(seg, 'avg_logprob', 0.0) or 0.0)
+        drop_silent = no_speech_prob > 0.75 and avg_logprob < -1.1
+        if text and not drop_silent and not is_whisper_hallucination(text):
+            if text == last_text:
+                repeat_run += 1
+            else:
+                last_text = text
+                repeat_run = 1
+            if repeat_run <= 2:
+                cues.append(SrtCue(
+                    index=str(len(cues) + 1),
+                    timing=f'{_fmt_srt_ts(start_s)} --> {_fmt_srt_ts(end_s)}',
+                    text=text,
+                ))
+        now = time.monotonic()
+        if total_sec > 0 and now - last_emit >= 0.8:
+            last_emit = now
+            frac = min(1.0, end_s / total_sec)
+            pct = min(98, max(10, int(10 + frac * 88)))
+            elapsed = max(0.5, now - started_at)
+            eta = (elapsed / frac) - elapsed if frac > 0.01 else 0.0
+            stage = f'transcribe_ja ({_fmt_eta_short(end_s)} / {_fmt_eta_short(total_sec)}'
+            if eta > 5:
+                stage += f', ETA ~{_fmt_eta_short(eta)}'
+            stage += ')'
+            if pct >= last_pct:
+                last_pct = pct
+                _notify(progress_callback, stage, pct)
+    if not cues:
+        return None
+    destination = output_base + '.srt'
+    _atomic_write_text(destination, render_srt(cues))
+    _notify(progress_callback, 'transcribe_ja', 100)
+    return destination
+
+
+def _build_multipart_form_data(
+        fields: dict[str, str],
+        file_field: str,
+        filename: str,
+        file_bytes: bytes,
+        content_type: str = 'audio/mpeg',
+) -> tuple[bytes, str]:
+    """Encode a multipart/form-data payload without external dependencies."""
+    import uuid
+    boundary = f'----uavGroq{uuid.uuid4().hex}'
+    parts: list[bytes] = []
+    for key, val in fields.items():
+        parts.append(
+            f'--{boundary}\r\n'
+            f'Content-Disposition: form-data; name="{key}"\r\n\r\n'
+            f'{val}\r\n'.encode('utf-8')
+        )
+    parts.append(
+        f'--{boundary}\r\n'
+        f'Content-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'
+        f'Content-Type: {content_type}\r\n\r\n'.encode('utf-8')
+    )
+    parts.append(file_bytes)
+    parts.append(f'\r\n--{boundary}--\r\n'.encode('utf-8'))
+    return b''.join(parts), f'multipart/form-data; boundary={boundary}'
+
+
+def _sleep_with_cancel(delay: float, cancel_check: Optional[CancelCheck]) -> None:
+    deadline = time.monotonic() + max(0.0, delay)
+    while time.monotonic() < deadline:
+        _check_cancel(cancel_check)
+        time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+
+
+def _groq_transcribe_chunk(
+        api_key: str,
+        model_name: str,
+        chunk_path: str,
+        cancel_check: Optional[CancelCheck],
+) -> dict:
+    """Upload one audio chunk to Groq Whisper API and return parsed verbose_json."""
+    import urllib.error
+    import urllib.request
+
+    with open(chunk_path, 'rb') as fh:
+        audio_bytes = fh.read()
+    body, content_type = _build_multipart_form_data(
+        fields={
+            'model': model_name,
+            'language': 'ja',
+            'response_format': 'verbose_json',
+            'temperature': '0',
+        },
+        file_field='file',
+        filename=os.path.basename(chunk_path),
+        file_bytes=audio_bytes,
+        content_type='audio/mpeg',
+    )
+    backoffs = (2.0, 5.0)
+    for attempt in range(len(backoffs) + 1):
+        _check_cancel(cancel_check)
+        req = urllib.request.Request(
+            GROQ_TRANSCRIBE_URL,
+            data=body,
+            method='POST',
+            headers={
+                'Authorization': f'Bearer {api_key}',
+                'Content-Type': content_type,
+                'User-Agent': 'uav-downloader/3.8.8',
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                return json.loads(resp.read().decode('utf-8'))
+        except urllib.error.HTTPError as exc:
+            err_body = ''
+            try:
+                err_body = exc.read().decode('utf-8', errors='replace')[:300]
+            except Exception:
+                pass
+            if exc.code == 401:
+                raise SubtitleError('Groq API key is invalid or rejected (401)') from exc
+            if exc.code in (429, 500, 502, 503, 504) and attempt < len(backoffs):
+                _sleep_with_cancel(backoffs[attempt], cancel_check)
+                continue
+            raise SubtitleError(f'Groq API error ({exc.code}): {err_body or exc.reason}') from exc
+        except urllib.error.URLError as exc:
+            if attempt < len(backoffs):
+                _sleep_with_cancel(backoffs[attempt], cancel_check)
+                continue
+            raise SubtitleError(f'Groq network error: {exc.reason}') from exc
+    raise SubtitleError('Groq transcription failed after retries')
+
+
+def _run_groq_whisper(
+        model_name: str, wav_path: str, output_base: str,
+        log_path: str, cancel_check: Optional[CancelCheck],
+        progress_callback: Optional[ProgressCallback] = None,
+) -> Optional[str]:
+    """Chunk audio to 15-min MP3 segments and transcribe via Groq Whisper API."""
+    _check_cancel(cancel_check)
+    api_key = groq_api_key()
+    if not api_key:
+        raise SubtitleError('GROQ_API_KEY is not configured. Save your Groq API key first.')
+    ffmpeg = locate_ffmpeg()
+    if not ffmpeg:
+        raise _asr_failure('audio')
+
+    model = str(model_name or groq_whisper_model() or 'whisper-large-v3-turbo').strip()
+    total_sec = _wav_duration_seconds(wav_path)
+    chunk_dir = os.path.join(os.path.dirname(os.path.abspath(output_base)), '_groq_chunks')
+    os.makedirs(chunk_dir, exist_ok=True)
+    _notify(progress_callback, 'transcribe_ja (Groq preparing audio)', 5)
+
+    chunk_pattern = os.path.join(chunk_dir, 'chunk_%04d.mp3')
+    _run_process([
+        ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
+        '-i', wav_path,
+        '-f', 'segment', '-segment_time', str(GROQ_CHUNK_SECONDS),
+        '-ac', '1', '-ar', '16000', '-b:a', '64k',
+        chunk_pattern,
+    ], log_path, cancel_check, disk_guard_path=chunk_dir, timeout_seconds=AUDIO_EXTRACTION_TIMEOUT_SECONDS)
+
+    chunk_files = sorted(
+        os.path.join(chunk_dir, name)
+        for name in os.listdir(chunk_dir)
+        if name.startswith('chunk_') and name.endswith('.mp3')
+    )
+    if not chunk_files:
+        return None
+
+    cues: list[SrtCue] = []
+    started_at = time.monotonic()
+    last_text = ''
+    repeat_run = 0
+    total_chunks = len(chunk_files)
+
+    for idx, chunk_path in enumerate(chunk_files):
+        _check_cancel(cancel_check)
+        offset_sec = idx * GROQ_CHUNK_SECONDS
+        pct_start = min(95, max(10, int(10 + (idx / total_chunks) * 85)))
+        _notify(
+            progress_callback,
+            f'transcribe_ja (Groq {idx + 1}/{total_chunks} · {model})',
+            pct_start,
+        )
+        data = _groq_transcribe_chunk(api_key, model, chunk_path, cancel_check)
+        for seg in (data.get('segments') or []):
+            text = str(seg.get('text') or '').strip()
+            start_s = offset_sec + max(0.0, float(seg.get('start') or 0.0))
+            end_s = offset_sec + max(float(seg.get('start') or 0.0) + 0.05, float(seg.get('end') or 0.05))
+            no_speech_prob = float(seg.get('no_speech_prob') or 0.0)
+            avg_logprob = float(seg.get('avg_logprob') or 0.0)
+            drop_silent = no_speech_prob > 0.75 and avg_logprob < -1.1
+            if text and not drop_silent and not is_whisper_hallucination(text):
+                if text == last_text:
+                    repeat_run += 1
+                else:
+                    last_text = text
+                    repeat_run = 1
+                if repeat_run <= 2:
+                    cues.append(SrtCue(
+                        index=str(len(cues) + 1),
+                        timing=f'{_fmt_srt_ts(start_s)} --> {_fmt_srt_ts(end_s)}',
+                        text=text,
+                    ))
+        frac = (idx + 1) / total_chunks
+        pct_done = min(98, max(10, int(10 + frac * 88)))
+        elapsed = max(0.5, time.monotonic() - started_at)
+        eta = (elapsed / frac) - elapsed if frac < 1.0 else 0.0
+        pos_sec = min(total_sec, (idx + 1) * GROQ_CHUNK_SECONDS) if total_sec > 0 else (idx + 1) * GROQ_CHUNK_SECONDS
+        stage = f'transcribe_ja (Groq {idx + 1}/{total_chunks} · {_fmt_eta_short(pos_sec)}'
+        if total_sec > 0:
+            stage += f' / {_fmt_eta_short(total_sec)}'
+        if eta > 3:
+            stage += f', ETA ~{_fmt_eta_short(eta)}'
+        stage += ')'
+        _notify(progress_callback, stage, pct_done)
+
+    if not cues:
+        return None
+    destination = output_base + '.srt'
+    _atomic_write_text(destination, render_srt(cues))
+    _notify(progress_callback, 'transcribe_ja', 100)
+    return destination
+
+
 def _run_recognition(
         profile: RecognitionProfile,
         exe: str, model: str, vad_model: str, wav_path: str,
@@ -2945,6 +3475,27 @@ def _run_recognition(
         progress_callback: Optional[ProgressCallback] = None,
         outcome_callback: Optional[RecognitionOutcomeCallback] = None,
 ) -> Optional[str]:
+    if str(exe or '') == 'groq':
+        result = _run_groq_whisper(
+            model, wav_path, output_base, log_path, cancel_check,
+            progress_callback=progress_callback)
+        if outcome_callback and result is not None:
+            outcome_callback(profile, False)
+        return result
+    if os.name != 'nt' and vad_model == '' and str(exe or '') == 'faster-whisper':
+        result = _run_faster_whisper(
+            model, wav_path, output_base, log_path, cancel_check,
+            progress_callback=progress_callback)
+        if outcome_callback and result is not None:
+            outcome_callback(profile, False)
+        return result
+    if os.name != 'nt' and vad_model == '' and os.path.basename(str(exe or '')) == 'whisper':
+        result = _run_system_whisper_cli(
+            exe, model, wav_path, output_base, log_path, cancel_check,
+            progress_callback=progress_callback)
+        if outcome_callback and result is not None:
+            outcome_callback(profile, False)
+        return result
     if profile.engine == 'reazonspeech':
         return _run_reazonspeech(
             exe, model, vad_model, wav_path, output_base,
@@ -3437,6 +3988,8 @@ def _restore_terminal_punctuation(
     if source.endswith(('...', '…')):
         return result + ('……' if target_language == 'zh-TW' else '…')
     if source.endswith(('.', '。')):
+        if target_language == 'th':
+            return result
         return result + ('。' if target_language == 'zh-TW' else '.')
     return result
 
@@ -3972,6 +4525,9 @@ def _translate_direct(
 
 def _selected_translation_profile():
     """Load the selected provider without importing settings at app startup."""
+    scoped = getattr(_translation_provider_state, 'profile', None)
+    if scoped is not None:
+        return scoped
     try:
         from uav_downloader.subtitles.settings import get_translation_settings
         return get_translation_settings()
@@ -4017,7 +4573,7 @@ def _translate_api_direct(
         postprocess_english,
     )
 
-    if source_language != 'ja' or target_language not in ('en', 'zh-TW'):
+    if source_language != 'ja' or target_language not in ('en', 'zh-TW', 'th'):
         raise SubtitleError(
             'External translation requires Japanese source subtitles')
     if not texts:
@@ -4055,24 +4611,57 @@ def _translate_api_direct(
             model=str(profile.model),
             base_url=str(profile.base_url),
         )
+        started_at = time.monotonic()
+        recent_preview: list[dict[str, str]] = []
+        live_hook = getattr(_translation_provider_state, 'live_hook', None)
+
+        def report_api_batch(pairs: list[tuple[str, str]]) -> None:
+            for src_t, dst_t in pairs[-2:]:
+                recent_preview.append({
+                    'src': str(src_t or '').strip()[:120],
+                    'dst': str(dst_t or '').strip()[:120],
+                })
+            del recent_preview[:-2]
 
         def report_api_progress(completed: int, total: int) -> None:
             percent = 0 if total <= 0 else int(completed * 80 / total)
             _notify(progress_callback, progress_stage, percent)
+            if callable(live_hook) and total > 0:
+                elapsed = max(0.1, time.monotonic() - started_at)
+                frac = min(1.0, completed / float(total))
+                eta_sec = (elapsed / frac) - elapsed if frac > 0.01 else 0.0
+                try:
+                    live_hook({
+                        'cues_done': int(completed),
+                        'cues_total': int(total),
+                        'eta': _fmt_eta_short(eta_sec) if eta_sec > 3 else '',
+                        'preview': list(recent_preview),
+                    })
+                except Exception:
+                    pass
 
         try:
+            call_kwargs: dict[str, Any] = {
+                'api_key': str(profile.api_key or ''),
+                'source_language': 'Japanese',
+                'target_language': (
+                    'English'
+                    if target_language == 'en'
+                    else (
+                        'Thai'
+                        if target_language == 'th'
+                        else 'Taiwan Traditional Chinese'
+                    )
+                ),
+                'cancel_check': cancel_check,
+                'progress_callback': report_api_progress,
+            }
+            if live_hook is not None:
+                call_kwargs['batch_callback'] = report_api_batch
             result = translate_llm_cues(
                 [representative[source] for source in misses],
                 llm_settings,
-                api_key=str(profile.api_key or ''),
-                source_language='Japanese',
-                target_language=(
-                    'English'
-                    if target_language == 'en'
-                    else 'Taiwan Traditional Chinese'
-                ),
-                cancel_check=cancel_check,
-                progress_callback=report_api_progress,
+                **call_kwargs,
             )
         except LlmTranslationCancelled as exc:
             raise SubtitleCancelled(
@@ -4199,6 +4788,11 @@ def translate_cues(
         _notify(progress_callback, progress_stage, 100)
         _check_cancel(cancel_check)
         return final
+    if target_language == 'th':
+        raise SubtitleError(
+            'Thai subtitles require an LLM translation provider '
+            '(configure OpenAI, Anthropic, Gemini, or OpenAI-compatible API '
+            'in Translation Settings)')
     raise SubtitleError(
         f'Unsupported local translation pair: '
         f'{source_language} -> {target_language}')
@@ -4236,6 +4830,16 @@ def translate_srt_to_zh_tw(
         source_language: str = 'ja') -> str:
     return translate_srt(
         source_path, destination_path, 'zh-TW', 'translate_zh',
+        progress_callback, cancel_check, source_language=source_language)
+
+
+def translate_srt_to_th(
+        source_path: str, destination_path: str,
+        progress_callback: Optional[ProgressCallback] = None,
+        cancel_check: Optional[CancelCheck] = None,
+        source_language: str = 'ja') -> str:
+    return translate_srt(
+        source_path, destination_path, 'th', 'translate_th',
         progress_callback, cancel_check, source_language=source_language)
 
 
@@ -4674,6 +5278,12 @@ def _stable_signature(payload: dict) -> str:
 
 def _asr_signature(profile: RecognitionProfile) -> str:
     """Identify every setting that can materially change an ASR sidecar."""
+    if active_whisper_engine() == 'groq':
+        return _stable_signature({
+            'engine': 'groq',
+            'model': groq_whisper_model(),
+            'chunk_seconds': GROQ_CHUNK_SECONDS,
+        })
     cli_sha256 = WHISPER_RUNTIME_FILES['Release/whisper-cli.exe'][1]
     vad_helper_sha256 = WHISPER_RUNTIME_FILES[
         'Release/whisper-vad-speech-segments.exe'][1]
@@ -4901,7 +5511,7 @@ def _load_subtitle_provenance(path: str) -> dict:
     tracks = {
         language: dict(entry)
         for language, entry in payload['tracks'].items()
-        if language in ('ja', 'en', 'zh-TW') and isinstance(entry, dict)
+        if language in ('ja', 'en', 'zh-TW', 'th') and isinstance(entry, dict)
     }
     return {
         'schema': SUBTITLE_PROVENANCE_SCHEMA,
@@ -4920,7 +5530,7 @@ def _save_subtitle_provenance(path: str, payload: dict) -> None:
         'tracks': {
             language: entry
             for language, entry in tracks.items()
-            if language in ('ja', 'en', 'zh-TW')
+            if language in ('ja', 'en', 'zh-TW', 'th')
             and isinstance(entry, dict)
         },
     }
@@ -5154,12 +5764,26 @@ def invalidate_stale_managed_subtitles(
 def generate_subtitles(video_path: str, mode,
                        progress_callback: Optional[ProgressCallback] = None,
                        cancel_check: Optional[CancelCheck] = None,
-                       source_subtitle_evidence=()) -> SubtitleResult:
+                       source_subtitle_evidence=(),
+                       asr_engine: Optional[str] = None) -> SubtitleResult:
     """Generate requested sidecar SRT files next to ``video_path``.
 
     Output names are ``.ja.srt``, ``.en.srt``, and ``.zh-TW.srt`` so media
     players can expose them as independently selectable subtitle tracks.
     """
+    with _asr_engine_scope(asr_engine):
+        return _generate_subtitles_impl(
+            video_path, mode,
+            progress_callback=progress_callback,
+            cancel_check=cancel_check,
+            source_subtitle_evidence=source_subtitle_evidence,
+        )
+
+
+def _generate_subtitles_impl(video_path: str, mode,
+                             progress_callback: Optional[ProgressCallback] = None,
+                             cancel_check: Optional[CancelCheck] = None,
+                             source_subtitle_evidence=()) -> SubtitleResult:
     normalized = normalize_subtitle_mode(mode)
     requested = subtitle_languages(normalized)
     if not requested:
@@ -5216,7 +5840,7 @@ def generate_subtitles(video_path: str, mode,
         # translation engine is part of freshness.
         derived_requested = [
             language for language in requested
-            if language in ('en', 'zh-TW')
+            if language in ('en', 'zh-TW', 'th')
         ]
         derived_preliminary = {
             language: _subtitle_track_state(
@@ -5250,10 +5874,14 @@ def generate_subtitles(video_path: str, mode,
         zh_state = _subtitle_track_state(
             'zh-TW', paths['zh-TW'], entries.get('zh-TW'), asr_signature,
             media_identity, translation_signature, zh_expected_identity)
+        th_state = _subtitle_track_state(
+            'th', paths['th'], entries.get('th'), asr_signature,
+            media_identity, translation_signature, ja_expected_identity)
         states = {
             'ja': ja_state,
             'en': en_state,
             'zh-TW': zh_state,
+            'th': th_state,
         }
         missing = [
             language for language in requested
@@ -5284,6 +5912,7 @@ def generate_subtitles(video_path: str, mode,
         need_japanese_source = bool(
             'ja' in missing
             or 'en' in missing
+            or 'th' in missing
             or (
                 'zh-TW' in missing
                 and (uses_api or not existing_english)
@@ -5351,15 +5980,19 @@ def generate_subtitles(video_path: str, mode,
                 japanese_source_identity = _asr_source_identity(
                     asr_signature, media_identity)
 
-            if 'ja' in missing and japanese_source:
-                _atomic_copy(japanese_source, paths['ja'])
-                japanese_source = paths['ja']
-                _record_asr_track(
-                    manifest, 'ja', paths['ja'],
-                    asr_signature, media_identity)
-                _save_subtitle_provenance(
-                    provenance_path, manifest)
-                generated.append(paths['ja'])
+            # Persist .ja.srt checkpoint immediately after ASR so translation retries
+            # or server restarts never repeat hours of Whisper transcription.
+            if japanese_source and os.path.abspath(japanese_source) != os.path.abspath(paths['ja']):
+                if 'ja' in missing or 'th' in missing:
+                    _atomic_copy(japanese_source, paths['ja'])
+                    japanese_source = paths['ja']
+                    _record_asr_track(
+                        manifest, 'ja', paths['ja'],
+                        asr_signature, media_identity)
+                    _save_subtitle_provenance(
+                        provenance_path, manifest)
+                    if 'ja' in missing:
+                        generated.append(paths['ja'])
 
             with _translation_profile_scope(translation_profile):
                 if 'en' in missing:
@@ -5435,6 +6068,32 @@ def generate_subtitles(video_path: str, mode,
                         _save_subtitle_provenance(
                             provenance_path, manifest)
                         generated.append(paths['zh-TW'])
+                    except SubtitleCancelled:
+                        raise
+                    except Exception:
+                        raise
+
+                if 'th' in missing:
+                    if (
+                            not japanese_source
+                            or not japanese_source_identity
+                            or not translation_signature):
+                        raise SubtitleError(
+                            'Japanese transcription is unavailable')
+                    _notify(progress_callback, 'translate_th', None)
+                    source_sha256 = _sha256(japanese_source)
+                    try:
+                        translate_srt_to_th(
+                            japanese_source, paths['th'],
+                            progress_callback, cancel_check)
+                        _record_derived_track(
+                            manifest, 'th', paths['th'],
+                            asr_signature, media_identity,
+                            translation_signature,
+                            japanese_source_identity, source_sha256)
+                        _save_subtitle_provenance(
+                            provenance_path, manifest)
+                        generated.append(paths['th'])
                     except SubtitleCancelled:
                         raise
                     except Exception:

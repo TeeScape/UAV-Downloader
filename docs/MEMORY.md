@@ -1,0 +1,73 @@
+# UAV Downloader — Development Memory & Changelog
+
+*Last updated: 2026-12-09 (synced & deployed to `https://uav.teerapol-k.com` and running locally on `http://127.0.0.1:8765`).*
+
+## Current Deployment Status
+- **Production VPS (`https://uav.teerapol-k.com`):** All features below are deployed, verified (`uav-downloader.service` `active`, HTTP 200), with `faster-whisper` (`large-v3-turbo`) and Lada `lada_mosaic_restoration_model_generic_v1.2_full.pth` installed.
+- **Local Dev (`http://127.0.0.1:8765`):** Running latest code with `./download` and `./state`.
+- **Tests:** `node --check` passed; `tests/test_site_123av.py tests/test_web_*.py tests/test_subtitles_thai.py` **113 passed**; full repository `pytest` **1,629 passed** (note: `test_chinese_reuses_existing_english_without_whisper` only fails on machines whose desktop app config sets `selected_provider=openai-compatible`).
+
+---
+
+## Chronological Feature & Fix Log
+
+### 1. AI Video Upscale, Converter & Cloud Pipeline
+- Added `src/uav_downloader/web/converter.py` (`ConvertRunner`, `CloudExportRunner`) for Smart MP4 remux/transcode (`MKV/AVI/WMV/MOV/FLV → MP4 H.264+AAC`) and Google Drive (`rclone`) / PikPak cloud export with optional `delete_source` and `delete_after_export`.
+- Expanded `VIDEO_EXTENSIONS` in `src/uav_downloader/web/library.py`.
+- Chained full `PikPak Pull → Convert → Enhance → AI Subtitle → Cloud Export` workflow in `src/uav_downloader/web/pikpak.py`.
+- Added in-browser HTTP `Range` (`206`) video streaming `/api/stream/<ticket>` with WebVTT subtitle conversion (`srt_to_vtt`).
+- Added live VPS CPU/RAM/Disk metrics (`src/uav_downloader/web/metrics.py`).
+
+### 2. Core Productivity & Operations Features
+- **Webhook Notifications (`src/uav_downloader/web/notify.py`):** Discord, Telegram, generic HTTPS; blocks localhost/private IPs/redirects (`_NoRedirectHandler`), writes `notify.json` with `chmod 600`, redacts `telegram_bot_token` from error messages.
+- **Activity History (`src/uav_downloader/web/history.py`):** Persistent bounded JSONL log (`GET /api/history`, `POST /api/history/clear`, History tab + CSV export).
+- **Task Persistence (`src/uav_downloader/web/task_store.py`):** Auto-resumes interrupted subtitle jobs across server restarts.
+- **Cancel Support:** Added clean subprocess termination + wait across `convert`, `subtitle`, `enhance`, `export`, and `pikpak` runners.
+- **Batch Actions:** Multi-select in Library (Convert, Thai Sub, Cloud Export with destination picker, Delete) and PikPak.
+- **Root-Jailed File Manager (`src/uav_downloader/web/filemanager.py`):** Browse, mkdir, rename/move, delete (unlinks symlinks directly), text editor (≤4 MiB), video player, upload/download.
+- **Queue Reliability (`src/uav_downloader/web/queue.py`):**
+  - `Clear finished` keeps `failed` and `interrupted` jobs (`CLEARABLE = {'completed', 'cancelled'}`).
+  - Exponential-backoff Auto-Retry (`2m → 5m → 15m → 30m → 1h`, max 5 attempts, `UAV_AUTO_RETRY_DELAYS`, `Stop auto-retry` button).
+  - 1-year browser token persistence (`AUTH_TTL_MS = 365 * 24 * 60 * 60 * 1000`).
+
+### 3. AI Subtitles — Accuracy, Speed & Cloud APIs
+- **Local ASR (`src/uav_downloader/subtitles/engine.py`):**
+  - Installed `faster-whisper` + `large-v3-turbo` on VPS (`int8`, `beam_size=5`, `condition_on_previous_text=False`, `repetition_penalty=1.15`, `no_repeat_ngram_size=3`, Silero VAD, Japanese hallucination filter `is_whisper_hallucination()`, consecutive repeat cap ≤2).
+  - Fixed `parse_srt()` to skip empty 2-line blocks emitted by `openai-whisper` CLI.
+  - Persists `.ja.srt` checkpoint right after ASR so translation retries never repeat Whisper.
+- **Groq Whisper Cloud ASR (`subtitles/engine.py`, `web/library.py`, `web/server.py`):**
+  - `_run_groq_whisper()` splits audio into 15-min mono 64kbps MP3 chunks (~7.2 MB each, safely under 25 MB limit), calls `https://api.groq.com/openai/v1/audio/transcriptions` (`verbose_json`), offsets timestamps, filters hallucinations, retries transient `429`/`5xx` with cancel-aware `_sleep_with_cancel()`.
+  - `GroqSettingsStore` persists key & model (`whisper-large-v3-turbo` / `whisper-large-v3`) in `state/groq_settings.json` (`chmod 600`, masked in responses).
+- **AI Translation Providers (`subtitles/llm.py`, `subtitles/settings.py`, `web/library.py`):**
+  - Added `'groq'` (`https://api.groq.com/openai/v1/chat/completions`, `llama-3.3-70b-versatile`, `qwen/qwen3-32b`, `llama-3.1-8b-instant`) and OpenAI (`gpt-4o-mini`, `gpt-4.1-mini`, `gpt-4o`) with spoken-Thai prompt tuning and live `JA → TH` 2-line preview + ETA.
+  - `TranslationLlmStore` (`state/translation_llm.json`, `chmod 600`); Groq LLM automatically reuses the saved Groq API key.
+  - Endpoints: `POST /api/library/subtitle/groq`, `POST /api/library/subtitle/translator`, and `asr_engine` + `translator` params on `POST /api/library/subtitle/generate`.
+
+### 4. De-mosaic Studio & Interactive Watermark Removal (`web/enhance.py`, `web/server.py`, `web/ui.py`)
+- **De-mosaic Studio (Lada):**
+  - Added `demosaic_ultra` preset (`v4-accurate`, `--max-clip-length 300`, CRF 17, `--mp4-fast-start`, `--temporary-directory`).
+  - Installed `lada_mosaic_restoration_model_generic_v1.2_full.pth` (275 MB, SHA-256 `8c52ccb5cbbf60aee0168467b2f787c8ea1c2e4f41a64d679a90b37cdc1dad3c`) on VPS `/home/deploy/lada/model_weights/`.
+  - Added **Multi-Segment De-mosaic** (`segments` e.g. `12:00-25:00, 48:00-1:05:00`), **Deinterlace (`bwdif`) + 60→30fps (`fps=30`)** pre-processing, **Chunked Checkpoint / Resume** (`chunk_minutes` 5m/10m in hidden `.<stem>.dm_ckpt_<hash>/`), **Before/After split** (`hstack`), **Start/Duration**, **Grain (`TEXTURE_LEVELS`)**, and `--detect-face-mosaics`.
+- **Interactive Drag-Select Watermark / Text Removal:**
+  - `POST /api/library/frame` + `GET /api/frame/<ticket>` extracts JPEG preview frames (same-origin `'self'`, zero temp files on disk).
+  - `remove_watermark` preset in `enhance.py` supports 1–8 normalized boxes with safe pixel clamping and 3 modes: `delogo` (smart inpaint), `blur` (`gblur` with dynamic box-safe sigma), and `solid` (`drawbox`), with `_run_ffmpeg_progress()` (daemon stderr drainer preventing 64 KB pipe deadlocks) and Preview 10s + Before/After split.
+
+### 5. New Site Adapter: 123AV (`src/uav_downloader/sites/av123.py`)
+- Supports `https://123av.com/.../v/<slug>` and `www.123av.com` (all language/dm prefixes).
+- Extracts episode list from `player(JSON.parse('...'))` (handles escaped quotes `\'`), resolves embed `/stream?id=...` to HLS `.m3u8` with proper `Referer`/`Origin`, extracts title/cover/actresses strictly from `.watch__info` (no sidebar leakage), guards against SSRF (`_is_safe_public_https_url`), and raises `MirrorsBlockedError` on `403`/`429`/`503`.
+- Registered in `sites/__init__.py` (`FEATURED_SITE_CLASSES`) and allowlisted in `web/queue.py`.
+- Fixed `sites/base.py::_create_dest_folder()` to use `getattr(self, '_actresses', None)` (resolving `SiteSupJav` / `download_image` `AttributeError`).
+
+### 6. macOS UX/UI Redesign (`src/uav_downloader/web/ui.py`)
+- Wrapped app in a macOS Sonoma/Sequoia `.app-window` with sticky frosted 1-row titlebar (`Brand | Centered Segmented Tabs + live Downloads badge | Compact CPU/RAM/Disk pill | ⚙ Settings | Disconnect`).
+- Unified **⚙ Settings** 3-card drawer (Groq API, AI Subtitle Translator, Webhook Alerts).
+- Replaced 4-box wall of inputs per Library card with clean Finder rows (`▶ Play`, `✨ Studio`, `Download`, `Move`, `Delete`) + focused 5-tab **Action Studio** (`1. AI Subtitles` with 3 Smart Recipe cards, `2. De-mosaic & Upscale`, `3. Convert MP4`, `4. Cloud Backup`, `5. Remove Watermark` with pixel-accurate drag-select `<canvas>` + image cache + drag-safe polling pause).
+- Removed all 14 HTML inline `style="..."` attributes so CSP `style-src 'self'` applies 100% of layout/spacing cleanly (verified visually in live browser across all tabs at 586px, 1280px, 1440px with 0 CSP errors and 0 overlaps).
+- Added green toast notification + auto-clear `#urls` when clicking **Add to Queue**.
+
+---
+
+## Good Ideas for Next Session (Optional Backlog)
+1. **Softsub Mux / Hardsub Burn-in** inside Action Studio (mux `.th.srt`/`.ja.srt` into `.mp4` via `-c copy -c:s mov_text` in seconds for iPhone/iPad/TV/Google Drive playback).
+2. **Subtitle Editor Tools:** Time-Shift (`±0.5s` / custom ms) and Find & Replace across `.srt` cues.
+3. **Disk Space Guard & Temp Cleanup:** Auto-warn when VPS free disk drops low + 1-click cleaner for orphaned `.dm_ckpt_*` / `.enhance_*` temp folders.

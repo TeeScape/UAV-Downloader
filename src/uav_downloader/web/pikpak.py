@@ -1,0 +1,403 @@
+"""PikPak browser and background pull-to-subtitle worker via the `pikpak` CLI.
+
+Adapted from convertor/backend/core/pikpak.py and pikpaktool.py:
+never touches credentials directly; relies on the logged-in `pikpak` binary.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from typing import Any
+
+from .library import VIDEO_EXTENSIONS, sanitize_segment
+
+ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+TOKEN_RE = re.compile(r'^[A-Za-z0-9_.=-]{1,512}$')
+CLI_TIMEOUT_S = 60
+
+
+def cli_bin() -> str:
+    return (
+        os.environ.get('UAV_PIKPAK_CLI', '').strip()
+        or os.environ.get('CONVERTOR_PIKPAK', '').strip()
+        or 'pikpak'
+    )
+
+
+def available() -> bool:
+    return shutil.which(cli_bin()) is not None
+
+
+def check_id(value: str, *, allow_empty: bool = False) -> str:
+    text = str(value or '').strip()
+    if allow_empty and not text:
+        return ''
+    if not ID_RE.match(text):
+        raise ValueError('Invalid PikPak file or folder ID')
+    return text
+
+
+def cli_reason(stderr: str) -> str:
+    lines = [line.strip() for line in (stderr or '').splitlines() if line.strip()]
+    for line in lines:
+        if line.startswith('Reason:'):
+            return line.split(':', 1)[1].strip()
+    return lines[-1] if lines else 'Unknown PikPak CLI error'
+
+
+def run_cli(*args: str, timeout: float = CLI_TIMEOUT_S) -> str:
+    if not available():
+        raise ValueError('PikPak CLI is not installed on this server')
+    proc = subprocess.run(
+        [cli_bin(), *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        timeout=timeout,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode('utf-8', 'replace')
+        raise ValueError(f'PikPak: {cli_reason(err)}')
+    return proc.stdout.decode('utf-8', 'replace')
+
+
+def parse_listing(raw: str) -> dict[str, Any]:
+    data = json.loads(raw or '{}')
+    items = []
+    for entry in data.get('files') or []:
+        folder = str(entry.get('kind', '')).endswith('folder')
+        try:
+            size = int(entry.get('size') or 0)
+        except (TypeError, ValueError):
+            size = 0
+        items.append({
+            'id': str(entry.get('id', '')),
+            'name': str(entry.get('name', '')),
+            'kind': 'folder' if folder else 'file',
+            'size': 0 if folder else size,
+            'mime': str(entry.get('mime_type') or ''),
+            'modified': str(entry.get('modified_time') or ''),
+        })
+    items.sort(key=lambda i: (i['kind'] != 'folder', i['name'].lower()))
+    return {'items': items, 'next': str(data.get('next_page_token') or '')}
+
+
+def list_folder(folder_id: str = '', token: str = '') -> dict[str, Any]:
+    args = ['ls']
+    if folder_id:
+        args.append(check_id(folder_id))
+    args += ['--raw', '-l', '100']
+    if token:
+        if not TOKEN_RE.match(token):
+            raise ValueError('Invalid PikPak page token')
+        args += ['-t', token]
+    return parse_listing(run_cli(*args))
+
+
+def get_info(file_id: str) -> dict[str, Any]:
+    fid = check_id(file_id)
+    data = json.loads(run_cli('get', fid, '--raw') or '{}')
+    try:
+        size = int(data.get('size') or 0)
+    except (TypeError, ValueError):
+        size = 0
+    return {
+        'id': str(data.get('id', fid)),
+        'name': str(data.get('name', '')),
+        'kind': 'folder' if str(data.get('kind', '')).endswith('folder') else 'file',
+        'size': size,
+        'mime': str(data.get('mime_type') or ''),
+    }
+
+
+def _bytes_on_disk(path: Path) -> int:
+    best = 0
+    for candidate in [path, *path.parent.glob(path.name + '*')]:
+        try:
+            best = max(best, candidate.stat().st_size)
+        except OSError:
+            pass
+    return best
+
+
+class PikPakPullRunner:
+    """Queued background PikPak -> VPS downloader with optional convert/upscale/sub/export."""
+
+    def __init__(
+        self,
+        root: Path,
+        subtitle_runner,
+        *,
+        convert_runner=None,
+        enhance_runner=None,
+        export_runner=None,
+        notifier=None,
+        history=None,
+    ):
+        self.root = Path(root).resolve()
+        self._subtitle_runner = subtitle_runner
+        self._convert_runner = convert_runner
+        self._enhance_runner = enhance_runner
+        self._export_runner = export_runner
+        self._notifier = notifier
+        self._history = history
+        self._lock = threading.RLock()
+        self._state: dict[str, Any] = {'status': 'idle', 'queued': 0}
+        self._queue: list[dict[str, Any]] = []
+        self._thread: threading.Thread | None = None
+        self._cancelled = threading.Event()
+        self._active_proc: Any = None
+
+    def cancel(self) -> dict[str, Any]:
+        with self._lock:
+            self._queue.clear()
+            self._cancelled.set()
+            proc = self._active_proc
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        return self.snapshot()
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            snap = dict(self._state)
+            snap['queued'] = len(self._queue)
+            return snap
+
+    def enqueue(
+        self,
+        file_id: str,
+        *,
+        folder: str = '',
+        subtitle_mode: str = 'th',
+        convert_preset: str = 'none',
+        enhance_preset: str = 'none',
+        export_dest: str = 'none',
+        export_folder: str = '',
+        delete_source: bool = False,
+        delete_after_export: bool = False,
+    ) -> dict[str, Any]:
+        from .converter import CONVERT_PRESETS
+        from .enhance import ENHANCE_PRESETS
+
+        if subtitle_mode not in {'none', 'th', 'ja', 'en', 'zh', 'all'}:
+            raise ValueError('Unsupported subtitle language')
+        convert_preset = str(convert_preset or 'none').strip()
+        if convert_preset != 'none' and convert_preset not in CONVERT_PRESETS:
+            raise ValueError('Unsupported convert preset')
+        enhance_preset = str(enhance_preset or 'none').strip()
+        if enhance_preset == 'remove_watermark' or (enhance_preset != 'none' and enhance_preset not in ENHANCE_PRESETS):
+            raise ValueError('Unsupported enhance preset')
+        export_dest = str(export_dest or 'none').strip().lower()
+        if export_dest not in {'none', 'pikpak', 'gdrive', 'both'}:
+            raise ValueError('Unsupported export destination')
+
+        info = get_info(file_id)
+        if info['kind'] != 'file':
+            raise ValueError('Please select a video file, not a folder')
+        safe_name = sanitize_segment(os.path.basename(info['name'] or f'{file_id}.mp4'))
+        ext = Path(safe_name).suffix.lower()
+        is_video_mime = info['mime'].startswith(('video/', 'audio/'))
+        if ext not in VIDEO_EXTENSIONS and not is_video_mime:
+            raise ValueError('Selected PikPak file is not a video or audio file')
+        if ext not in VIDEO_EXTENSIONS:
+            safe_name += '.mp4'
+
+        cleaned_folder = sanitize_segment(folder) if str(folder or '').strip() else ''
+        item = {
+            'id': info['id'],
+            'name': safe_name,
+            'size': max(1, int(info['size'] or 0)),
+            'folder': cleaned_folder,
+            'subtitle_mode': subtitle_mode,
+            'convert_preset': convert_preset,
+            'enhance_preset': enhance_preset,
+            'export_dest': export_dest,
+            'export_folder': str(export_folder or '').strip(),
+            'delete_source': bool(delete_source),
+            'delete_after_export': bool(delete_after_export),
+        }
+
+        with self._lock:
+            if self._state.get('status') == 'running':
+                self._queue.append(item)
+                return self.snapshot()
+            self._cancelled.clear()
+            self._state = {
+                'status': 'running',
+                'id': item['id'],
+                'name': item['name'],
+                'size': item['size'],
+                'downloaded': 0,
+                'percent': 0,
+                'subtitle_mode': item['subtitle_mode'],
+                'convert_preset': item['convert_preset'],
+                'enhance_preset': item['enhance_preset'],
+                'export_dest': item['export_dest'],
+                'started_at': int(time.time()),
+                'error': '',
+            }
+            self._thread = threading.Thread(
+                target=self._worker,
+                args=(item,),
+                daemon=True,
+                name='uav-web-pikpak',
+            )
+            self._thread.start()
+            return self.snapshot()
+
+    def _worker(self, first_item: dict[str, Any]) -> None:
+        current: dict[str, Any] | None = first_item
+        while current is not None:
+            self._download_one(current)
+            with self._lock:
+                if self._queue:
+                    nxt = self._queue.pop(0)
+                    self._state = {
+                        'status': 'running',
+                        'id': nxt['id'],
+                        'name': nxt['name'],
+                        'size': nxt['size'],
+                        'downloaded': 0,
+                        'percent': 0,
+                        'subtitle_mode': nxt['subtitle_mode'],
+                        'convert_preset': nxt.get('convert_preset', 'none'),
+                        'enhance_preset': nxt.get('enhance_preset', 'none'),
+                        'export_dest': nxt.get('export_dest', 'none'),
+                        'started_at': int(time.time()),
+                        'error': '',
+                    }
+                    current = nxt
+                else:
+                    current = None
+
+    def _download_one(self, item: dict[str, Any]) -> None:
+        dest_dir = (self.root / item['folder']).resolve() if item['folder'] else self.root
+        if not dest_dir.is_relative_to(self.root):
+            raise ValueError('Destination folder escapes download root')
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        out = dest_dir / item['name']
+        if out.exists():
+            out = dest_dir / f"{out.stem}_{int(time.time())}{out.suffix}"
+
+        size = item['size']
+        err_file = tempfile.TemporaryFile(mode='w+b')
+        try:
+            proc = subprocess.Popen(
+                [cli_bin(), 'download', item['id'], '-o', str(out)],
+                stdout=subprocess.DEVNULL,
+                stderr=err_file,
+                stdin=subprocess.DEVNULL,
+            )
+            with self._lock:
+                self._active_proc = proc
+            while proc.poll() is None:
+                if self._cancelled.is_set():
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=5)
+                    except Exception:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=2)
+                        except Exception:
+                            pass
+                    break
+                time.sleep(0.5)
+                got = _bytes_on_disk(out)
+                pct = min(99, int((got / size) * 100)) if size else 0
+                with self._lock:
+                    self._state['downloaded'] = got
+                    self._state['percent'] = pct
+            with self._lock:
+                self._active_proc = None
+            if self._cancelled.is_set():
+                try:
+                    if out.is_file():
+                        out.unlink()
+                except OSError:
+                    pass
+                raise ValueError('Cancelled by user')
+            err_file.seek(0)
+            err = err_file.read(65536).decode('utf-8', 'replace')
+            if proc.returncode != 0 or not out.is_file():
+                raise ValueError(f'PikPak download failed: {cli_reason(err)}')
+
+            rel_path = out.relative_to(self.root).as_posix()
+            conv_preset = item.get('convert_preset', 'none')
+            enh_preset = item.get('enhance_preset', 'none')
+            sub_mode = item.get('subtitle_mode', 'none')
+            exp_dest = item.get('export_dest', 'none')
+            exp_folder = item.get('export_folder', '')
+            del_src = bool(item.get('delete_source', False))
+            del_after = bool(item.get('delete_after_export', False))
+
+            if conv_preset != 'none' and self._convert_runner is not None:
+                self._convert_runner.enqueue(
+                    rel_path,
+                    conv_preset,
+                    delete_source=del_src,
+                    then_enhance=enh_preset,
+                    then_subtitle=sub_mode,
+                    export_dest=exp_dest,
+                    export_folder=exp_folder,
+                    delete_after_export=del_after,
+                )
+            else:
+                if sub_mode != 'none' and self._subtitle_runner is not None:
+                    self._subtitle_runner.start(rel_path, sub_mode)
+                if enh_preset != 'none' and self._enhance_runner is not None:
+                    cb = None
+                    if exp_dest != 'none' and self._export_runner is not None:
+                        def _export_cb(enh_rel: str, d=exp_dest, f=exp_folder, da=del_after):
+                            self._export_runner.enqueue(
+                                enh_rel, d, remote_folder=f, include_subtitles=True, delete_after_export=da,
+                            )
+                        cb = _export_cb
+                    self._enhance_runner.enqueue(rel_path, enh_preset, preview=False, on_complete=cb)
+                elif exp_dest != 'none' and self._export_runner is not None:
+                    self._export_runner.enqueue(
+                        rel_path, exp_dest, remote_folder=exp_folder,
+                        include_subtitles=True, delete_after_export=del_after,
+                    )
+            out_sz = out.stat().st_size
+            with self._lock:
+                self._state.update({
+                    'status': 'completed',
+                    'downloaded': out_sz,
+                    'percent': 100,
+                    'path': rel_path,
+                    'finished_at': int(time.time()),
+                })
+            if self._history:
+                self._history.record('pikpak', 'completed', rel_path, detail='Pulled from PikPak', size=out_sz)
+        except Exception as exc:
+            cancelled = self._cancelled.is_set()
+            with self._lock:
+                self._active_proc = None
+                self._state.update({
+                    'status': 'cancelled' if cancelled else 'failed',
+                    'error': 'Cancelled by user' if cancelled else (str(exc)[:300] or 'PikPak download failed'),
+                    'finished_at': int(time.time()),
+                })
+            if self._notifier and not cancelled:
+                self._notifier.notify('failed', 'PikPak Pull failed', f"{item['name']}: {exc}")
+            if self._history:
+                self._history.record(
+                    'pikpak', 'cancelled' if cancelled else 'failed', item['name'],
+                    detail='Cancelled by user' if cancelled else str(exc)[:200],
+                )
+        finally:
+            try:
+                err_file.close()
+            except OSError:
+                pass

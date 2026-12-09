@@ -228,6 +228,8 @@ class SiteMissAV(M3U8Crawler):
         if og_image:
             self._imageUrl = og_image.group(1)
 
+        self._actresses = self._parse_actresses(htmlfile.text)
+
         # Extract m3u8 from packed eval blocks
         scripts = re.findall(r'<script[^>]*>(.*?)</script>', htmlfile.text, re.DOTALL)
         for script in scripts:
@@ -249,6 +251,21 @@ class SiteMissAV(M3U8Crawler):
                     return
 
         raise Exception(f"Could not find m3u8 URL for {self._url}")
+
+    @staticmethod
+    def _parse_actresses(text):
+        """Extract actress names from MissAV actress links."""
+        soup = BeautifulSoup(text or '', 'html.parser')
+        names = []
+        skip = {'actresses', 'actress', '女優', '女优', '女演員', 'ranking', '女優排行', '女优排行'}
+        for link in soup.select('a[href*="/actresses/"]'):
+            href = (link.get('href') or '').rstrip('/')
+            if href.endswith('/actresses'):
+                continue
+            candidate = link.get_text(' ', strip=True)
+            if candidate and candidate.lower() not in skip:
+                names.append(candidate)
+        return list(dict.fromkeys(names))
 
 
 class MissAVBrowser:

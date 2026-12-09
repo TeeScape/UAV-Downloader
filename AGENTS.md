@@ -1,0 +1,56 @@
+# UAV Downloader — Project Memory & Agent Guidelines
+
+This workspace is **UAV Downloader Web** (Apache-2.0, Python 3.12), customized for full-lifecycle video downloading, conversion, AI subtitles, de-mosaic/upscale, interactive watermark removal, and cloud backup (PikPak & Google Drive).
+
+For the full chronological development log and module inventory, see [docs/MEMORY.md](docs/MEMORY.md).
+
+## 1. Environments & Deployment
+
+- **Workspace:** `/Users/teerapolkittikanjanaruk/Antigravity/uvadownloader` (venv: `.venv/bin/python`)
+- **Local Dev Server:** `http://127.0.0.1:8765`
+  ```bash
+  UAV_WEB_TOKEN=uav-local-dev-token-1234567890abcdef1234 UAV_WEB_HOST=127.0.0.1 UAV_WEB_PORT=8765 DOWNLOAD_DIR=./download UAV_WEB_STATE_DIR=./state .venv/bin/python -m uav_downloader.web
+  ```
+- **Production VPS:** `https://uav.teerapol-k.com` (`217.216.111.91`, SSH `root@217.216.111.91` via `~/.ssh/id_ed25519`)
+  - App dir: `/home/deploy/uav-downloader/app`
+  - Venv: `/home/deploy/uav-downloader/.venv` (`faster-whisper` installed; `.env` sets `UAV_WHISPER_MODEL=large-v3-turbo`)
+  - Lada weights dir: `/home/deploy/lada/model_weights/` (includes `v4_accurate.pt`, `v4_fast.pt`, `generic_v1.2.pth`, and **`generic_v1.2_full.pth`** 275 MB SHA-256 verified)
+  - Service: `uav-downloader.service` (`User=deploy`, binds `127.0.0.1:8365` behind Nginx)
+  - Full deploy commands: see [docs/DEPLOY.md](docs/DEPLOY.md)
+
+## 2. Hard Rules & Security Invariants
+
+1. **NEVER print production secrets** (`UAV_WEB_TOKEN` from `/home/deploy/uav-downloader/.env`, user Groq/OpenAI/Telegram keys) in chat or commit them to git.
+2. **ALWAYS check VPS for active jobs before deploying/restarting `uav-downloader.service`:** check BOTH subprocesses (`lada|ffmpeg|ffprobe|whisper|rclone|pikpak`) AND `GET /api/system` (`active_tasks`) + `GET /api/queue` using `-H "Host: uav.teerapol-k.com"` (because `faster-whisper` runs in-process inside `uav_downloader.web`).
+3. **Strict Web UI & CSP Invariants (`src/uav_downloader/web/ui.py`):**
+   - `Content-Security-Policy` enforces `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'` — **NEVER use inline `style="..."` attributes in HTML** (CSP silently blocks them!), **NEVER use `data:` or `blob:` URLs for `<img>`**, and **NEVER use `innerHTML` or `eval(`**.
+   - **NEVER add `?` or `#` query strings** to `/app.css` or `/app.js` (`server.py` rejects `?`/`#` in paths; `/app.css` & `/app.js` already send `Cache-Control: no-store`).
+   - Preserve `AUTH_TTL_MS = 365 * 24 * 60 * 60 * 1000` (1-year browser token persistence), English-only UI (no language switcher), no footer, macOS Sonoma/Sequoia native styling.
+   - Guard all optional DOM IDs with `if ($("..."))` and keep queue DOM rendering (`render()`, `#jobs`, `.job`, `details`, `summary`) compatible with `tests/web_ui_dom_harness.cjs`.
+4. **Secret files in `state/`** (`groq_settings.json`, `translation_llm.json`, `notify.json`) must always be written atomically with `chmod 600` on POSIX and masked in API responses.
+5. **Communication:** Respond concisely in **Thai** with clickable `file://` links; escape literal `$` as `\$` in prose.
+
+## 3. Verification Commands
+
+Run before every deploy:
+```bash
+.venv/bin/python -c "from uav_downloader.web import ui; open('/tmp/uav_ui_check.js','w').write(ui.JS)" \
+  && node --check /tmp/uav_ui_check.js && rm -f /tmp/uav_ui_check.js \
+  && .venv/bin/python -m pytest tests/test_site_123av.py tests/test_web_*.py tests/test_subtitles_thai.py -q
+```
+Full repository suite (as of 2026-12-09): **1,629 passed** (`113 passed` in web + 123av + Thai subtitle tests).
+
+## 4. Key Architecture Summary
+
+- **Site Adapters (`src/uav_downloader/sites/`):** `jabletv.py`, `missav.py`, `av123.py` (`123av.com` with `/stream?id=...` extraction & SSRF guard), `supjav.py`, `hanime1.py`, `huangguo.py`. Registered in `sites/__init__.py` (`FEATURED_SITE_CLASSES`) and allowlisted in `web/queue.py`.
+- **Download Queue (`web/queue.py`):** Exponential-backoff Auto-Retry on failed downloads (`2m → 5m → 15m → 30m → 1h`, max 5, `UAV_AUTO_RETRY_DELAYS`), `Clear finished` preserves `failed`/`interrupted` jobs.
+- **AI Subtitles (`subtitles/engine.py`, `llm.py`, `web/library.py`):**
+  - ASR engines: local `faster-whisper` (`large-v3-turbo`, `int8`, Silero VAD, JA hallucination filter) + **Groq Whisper API** (`whisper-large-v3-turbo` / `whisper-large-v3`, auto 15-min MP3 chunking, live ETA).
+  - Translators: local + **OpenAI (`gpt-4o-mini` / `gpt-4.1-mini` / `gpt-4o`)** + **Groq LLM (`llama-3.3-70b-versatile` / `qwen/qwen3-32b`)** with live JA→TH preview & `.ja.srt` checkpointing + restart auto-resume via `TaskStore`.
+- **De-mosaic, AI Upscale & Watermark Removal (`web/enhance.py`, `web/server.py`):**
+  - **De-mosaic Studio (Lada):** `demosaic_ultra` (clip 300, CRF 17, auto-picks `v1.2_full.pth`), Multi-Segment (`segments`), Deinterlace (`bwdif`) + `60→30fps`, Chunked Checkpoint/Resume (`.<stem>.dm_ckpt_<hash>/`), Before/After split, Preview 10s.
+  - **AI Upscale:** Real-ESRGAN + GFPGAN Cinema 1080p/4K presets via Convertor OpenVINO runtime.
+  - **Interactive Watermark / Text Removal (`remove_watermark`):** `POST /api/library/frame` + `GET /api/frame/<ticket>` → drag 1–8 zones on pixel-accurate `<canvas>` → FFmpeg `delogo` (smart inpaint) / `gblur` (dynamic sigma) / `drawbox` (solid cover), with live progress & Preview 10s.
+- **Converter, PikPak & Cloud Export (`web/converter.py`, `web/pikpak.py`):** Full `PikPak → Smart MP4 Convert → Enhance → AI Subtitle → Google Drive / PikPak Export` pipeline + auto-clean local after export.
+- **File Manager, Streaming, Alerts, History (`web/filemanager.py`, `notify.py`, `history.py`, `metrics.py`):** Root-jailed File Manager, HTTP `Range` video player with WebVTT subtitles, CPU/RAM/Disk gauge, Discord/Telegram/HTTPS webhooks (no-redirect SSRF guard, token redaction), bounded JSONL History log + CSV export.
+- **UI (`web/ui.py`):** macOS App Window with centered titlebar tabs, unified **⚙ Settings** 3-card drawer (Groq, Translator, Alerts), clean Finder Library rows with 5-tab **✨ Studio** (`1. AI Subtitles` with 3 Smart Recipes, `2. De-mosaic & Upscale`, `3. Convert MP4`, `4. Cloud Backup`, `5. Remove Watermark`), and Add-to-Queue toast notifications.

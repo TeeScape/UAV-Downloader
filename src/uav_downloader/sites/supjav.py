@@ -440,6 +440,11 @@ class SiteSupJav(M3U8Crawler):
 
         title = _extract_title(soup)
         self._targetName = html.unescape(title)
+        self._actresses = list(dict.fromkeys(
+            link.get_text(' ', strip=True)
+            for link in soup.select('a[href*="/cast/"]')
+            if link.get_text(' ', strip=True)
+        ))
         self._imageUrl = None
         self._m3u8url = self._hls_sources[0][1] if self._hls_sources else None
         self._extra_headers = self._hls_sources[0][2] if self._hls_sources else {'Referer': 'https://supjav.com/'}

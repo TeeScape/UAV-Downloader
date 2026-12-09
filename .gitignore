@@ -28,3 +28,6 @@ CLAUDE.md
 .wrangler/
 *.log
 crash_log.txt
+state/
+.env
+.env.*

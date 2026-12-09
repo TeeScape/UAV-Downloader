@@ -1,0 +1,939 @@
+"""Smart FFmpeg video converter (MKV/AVI -> MP4) and Cloud Export (PikPak / Google Drive).
+
+Adapted from convertor/backend/data/presets.json (`copy_compatible`),
+convertor/backend/core/pikpak.py, and convertor/backend/core/gdrive.py.
+Uses temp files / active stream draining to avoid subprocess pipe deadlocks.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from typing import Any, Callable
+
+from .library import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, resolve_safe_path, sanitize_segment
+
+_OUT_TIME_US_RE = re.compile(r'^out_time_us=(\d+)$')
+_PCT_RE = re.compile(r'(\d{1,3})%')
+_REMOTE_RE = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
+_EXPORT_DESTS = frozenset({'none', 'pikpak', 'gdrive', 'both'})
+
+CONVERT_PRESETS: dict[str, dict[str, Any]] = {
+    'mp4_smart': {
+        'label': 'Smart MP4 (auto remux or H.264)',
+        'ext': '.mp4',
+        'mode': 'smart',
+        'crf': 20,
+        'preset': 'medium',
+        'audio_bitrate': '192k',
+    },
+    'mp4_h264': {
+        'label': 'MP4 H.264 (CRF 20, universal)',
+        'ext': '.mp4',
+        'mode': 'h264',
+        'crf': 20,
+        'preset': 'medium',
+        'audio_bitrate': '192k',
+    },
+    'mp4_h264_1080p': {
+        'label': 'MP4 H.264 1080p (downscale if larger)',
+        'ext': '.mp4',
+        'mode': 'h264_1080p',
+        'crf': 20,
+        'preset': 'medium',
+        'audio_bitrate': '192k',
+    },
+    'mp4_hevc': {
+        'label': 'MP4 HEVC / H.265 (smaller size)',
+        'ext': '.mp4',
+        'mode': 'hevc',
+        'crf': 24,
+        'preset': 'medium',
+        'audio_bitrate': '192k',
+    },
+    'mp4_remux': {
+        'label': 'MP4 Remux Copy (fastest, no re-encode)',
+        'ext': '.mp4',
+        'mode': 'remux',
+    },
+}
+
+_COPY_COMPAT_VCODECS = frozenset({'h264'})
+_COPY_COMPAT_PIX_FMTS = frozenset({'yuv420p', 'yuvj420p'})
+_COPY_COMPAT_ACODECS = frozenset({'aac'})
+
+_gdrive_cache: dict[str, Any] = {'key': None, 'at': 0.0, 'value': False}
+
+
+def rclone_bin() -> str:
+    return (
+        os.environ.get('UAV_RCLONE', '').strip()
+        or os.environ.get('CONVERTOR_RCLONE', '').strip()
+        or 'rclone'
+    )
+
+
+def gdrive_remote() -> str:
+    name = (
+        os.environ.get('UAV_GDRIVE_REMOTE', '').strip()
+        or os.environ.get('CONVERTOR_GDRIVE_REMOTE', '').strip()
+        or 'gdrive'
+    )
+    return name if _REMOTE_RE.match(name) else 'gdrive'
+
+
+def default_cloud_folder(kind: str = 'gdrive') -> str:
+    if kind == 'pikpak':
+        raw = os.environ.get('UAV_PIKPAK_FOLDER', '').strip() or 'converted'
+    else:
+        raw = (
+            os.environ.get('UAV_GDRIVE_FOLDER', '').strip()
+            or os.environ.get('CONVERTOR_GDRIVE_FOLDER', '').strip()
+            or 'converted'
+        )
+    cleaned = raw.strip('/ ')
+    if not cleaned or cleaned.startswith('-') or '..' in cleaned:
+        return 'converted'
+    return cleaned
+
+
+def _rclone_config_candidates() -> list[Path]:
+    explicit = os.environ.get('RCLONE_CONFIG', '').strip()
+    if explicit:
+        return [Path(explicit).expanduser()]
+    out: list[Path] = []
+    xdg = os.environ.get('XDG_CONFIG_HOME', '').strip()
+    if xdg:
+        out.append(Path(xdg).expanduser() / 'rclone' / 'rclone.conf')
+    home = Path.home()
+    out.append(home / '.config' / 'rclone' / 'rclone.conf')
+    out.append(home / '.rclone.conf')
+    return out
+
+
+def gdrive_available(*, fresh: bool = False) -> bool:
+    exe = rclone_bin()
+    rem = gdrive_remote()
+    cfg_env = os.environ.get('RCLONE_CONFIG', '').strip()
+    key = (exe, rem, cfg_env)
+    now = time.monotonic()
+    if not fresh and _gdrive_cache['key'] == key and now - _gdrive_cache['at'] < 30.0:
+        return bool(_gdrive_cache['value'])
+    ok = False
+    if shutil.which(exe) is not None:
+        env_key = f"RCLONE_CONFIG_{rem.replace('-', '_').replace('.', '_').upper()}_TYPE"
+        if os.environ.get(env_key, '').strip():
+            ok = True
+        else:
+            cfg_file = next((p for p in _rclone_config_candidates() if p.is_file()), None)
+            if cfg_file is not None:
+                try:
+                    raw = cfg_file.read_text(encoding='utf-8', errors='replace')
+                except OSError:
+                    raw = ''
+                lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+                if lines and lines[0].startswith('RCLONE_ENCRYPT_V0'):
+                    try:
+                        proc = subprocess.run(
+                            [exe, 'listremotes'],
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL,
+                            timeout=10,
+                        )
+                        stdout = getattr(proc, 'stdout', None)
+                        if proc.returncode == 0 and isinstance(stdout, (bytes, bytearray)):
+                            names = {
+                                ln.strip().rstrip(':')
+                                for ln in stdout.decode('utf-8', 'replace').splitlines()
+                                if ln.strip()
+                            }
+                            ok = rem in names
+                    except (OSError, subprocess.SubprocessError):
+                        ok = False
+                else:
+                    header = f'[{rem}]'
+                    ok = any(ln == header for ln in lines)
+    _gdrive_cache.update(key=key, at=now, value=ok)
+    return ok
+
+
+def cloud_capabilities() -> dict[str, Any]:
+    from . import pikpak as pikpak_mod
+    return {
+        'ffmpeg_available': shutil.which('ffmpeg') is not None,
+        'pikpak_available': pikpak_mod.available(),
+        'pikpak_folder': default_cloud_folder('pikpak'),
+        'gdrive_available': gdrive_available(),
+        'gdrive_remote': gdrive_remote(),
+        'gdrive_folder': default_cloud_folder('gdrive'),
+    }
+
+
+def probe_streams(path: Path) -> dict[str, Any]:
+    """Probe primary video/audio codecs, pix_fmt, height, and duration_s."""
+    ffprobe = shutil.which('ffprobe')
+    result: dict[str, Any] = {
+        'vcodec': '',
+        'pix_fmt': '',
+        'height': 0,
+        'acodec': '',
+        'has_audio': False,
+        'duration_s': 0.0,
+    }
+    if not ffprobe:
+        return result
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe, '-v', 'error',
+                '-show_entries', 'format=duration:stream=codec_type,codec_name,pix_fmt,height',
+                '-of', 'json', str(path),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            timeout=15,
+        )
+        data = json.loads(proc.stdout or '{}')
+        fmt = data.get('format') or {}
+        try:
+            result['duration_s'] = max(0.0, float(fmt.get('duration') or 0.0))
+        except (TypeError, ValueError):
+            pass
+        for st in data.get('streams') or []:
+            ctype = st.get('codec_type')
+            if ctype == 'video' and not result['vcodec']:
+                result['vcodec'] = str(st.get('codec_name') or '').lower()
+                result['pix_fmt'] = str(st.get('pix_fmt') or '').lower()
+                try:
+                    result['height'] = int(st.get('height') or 0)
+                except (TypeError, ValueError):
+                    pass
+            elif ctype == 'audio' and not result['has_audio']:
+                result['has_audio'] = True
+                result['acodec'] = str(st.get('codec_name') or '').lower()
+    except Exception:
+        pass
+    return result
+
+
+def build_convert_argv(
+    src: Path,
+    dst: Path,
+    preset: str,
+    stream_info: dict[str, Any] | None = None,
+) -> tuple[list[str], str]:
+    """Build ffmpeg argv and return ``(argv, strategy_label)``."""
+    if preset not in CONVERT_PRESETS:
+        raise ValueError(f'Unsupported convert preset: {preset}')
+    spec = CONVERT_PRESETS[preset]
+    mode = spec['mode']
+    info = stream_info or {}
+    ffmpeg = shutil.which('ffmpeg') or 'ffmpeg'
+    argv = [
+        ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
+        '-progress', 'pipe:1', '-nostats',
+        '-i', str(src),
+        '-map', '0:v:0',
+        '-map', '0:a:0?',
+    ]
+
+    if mode == 'remux':
+        argv += ['-c', 'copy', '-movflags', '+faststart', str(dst)]
+        return argv, 'remux_copy'
+
+    if mode == 'smart':
+        v_copy = (
+            info.get('vcodec') in _COPY_COMPAT_VCODECS
+            and info.get('pix_fmt') in _COPY_COMPAT_PIX_FMTS
+        )
+        a_copy = (not info.get('has_audio')) or (info.get('acodec') in _COPY_COMPAT_ACODECS)
+        if v_copy:
+            argv += ['-c:v', 'copy']
+        else:
+            argv += [
+                '-c:v', 'libx264',
+                '-crf', str(spec['crf']),
+                '-preset', str(spec['preset']),
+                '-pix_fmt', 'yuv420p',
+            ]
+        if info.get('has_audio', True):
+            if a_copy:
+                argv += ['-c:a', 'copy']
+            else:
+                argv += ['-c:a', 'aac', '-b:a', str(spec['audio_bitrate'])]
+        argv += ['-movflags', '+faststart', str(dst)]
+        if v_copy and a_copy:
+            return argv, 'smart_remux'
+        if v_copy:
+            return argv, 'smart_video_copy_audio_aac'
+        return argv, 'smart_transcode_h264'
+
+    if mode == 'h264':
+        argv += [
+            '-c:v', 'libx264',
+            '-crf', str(spec['crf']),
+            '-preset', str(spec['preset']),
+            '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac', '-b:a', str(spec['audio_bitrate']),
+            '-movflags', '+faststart',
+            str(dst),
+        ]
+        return argv, 'transcode_h264'
+
+    if mode == 'h264_1080p':
+        argv += [
+            '-vf', "scale=-2:'min(ih,1080)'",
+            '-c:v', 'libx264',
+            '-crf', str(spec['crf']),
+            '-preset', str(spec['preset']),
+            '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac', '-b:a', str(spec['audio_bitrate']),
+            '-movflags', '+faststart',
+            str(dst),
+        ]
+        return argv, 'transcode_h264_1080p'
+
+    if mode == 'hevc':
+        argv += [
+            '-c:v', 'libx265',
+            '-crf', str(spec['crf']),
+            '-preset', str(spec['preset']),
+            '-pix_fmt', 'yuv420p',
+            '-tag:v', 'hvc1',
+            '-c:a', 'aac', '-b:a', str(spec['audio_bitrate']),
+            '-movflags', '+faststart',
+            str(dst),
+        ]
+        return argv, 'transcode_hevc'
+
+    raise ValueError(f'Unknown convert mode: {mode}')
+
+
+def _copy_sidecars(src_video: Path, dst_video: Path) -> None:
+    parent = src_video.parent
+    old_stem = src_video.stem
+    new_stem = dst_video.stem
+    if not parent.is_dir() or old_stem == new_stem:
+        return
+    for entry in parent.iterdir():
+        if not entry.is_file() or entry == src_video or entry == dst_video:
+            continue
+        is_sub = entry.suffix.lower() in SUBTITLE_EXTENSIONS
+        is_info = entry.name == old_stem + '.info.json'
+        if (is_sub or is_info) and entry.name.startswith(old_stem + '.'):
+            target = dst_video.parent / (new_stem + entry.name[len(old_stem):])
+            if not target.exists():
+                try:
+                    shutil.copy2(entry, target)
+                except OSError:
+                    pass
+
+
+def _collect_export_files(video_path: Path, include_subtitles: bool) -> list[Path]:
+    files = [video_path]
+    if include_subtitles and video_path.parent.is_dir():
+        stem = video_path.stem
+        for entry in sorted(video_path.parent.iterdir()):
+            if (
+                entry.is_file()
+                and entry.suffix.lower() in SUBTITLE_EXTENSIONS
+                and entry.name.startswith(stem + '.')
+            ):
+                files.append(entry)
+    return files
+
+
+def ensure_pikpak_folder(folder_path: str) -> str:
+    """Resolve/create nested folder path (e.g. ``converted/Yua Mikami``) in PikPak."""
+    from . import pikpak as pikpak_mod
+    parts = [sanitize_segment(p) for p in str(folder_path or '').split('/') if p.strip()]
+    if not parts:
+        parts = [default_cloud_folder('pikpak')]
+    parent_id = ''
+    for part in parts:
+        ls_args = ['ls'] + ([parent_id] if parent_id else []) + ['--raw', '--type', 'folder', '-l', '500']
+        listing = pikpak_mod.parse_listing(pikpak_mod.run_cli(*ls_args))
+        found = ''
+        for item in listing['items']:
+            if item['name'] == part and item['kind'] == 'folder':
+                found = item['id']
+                break
+        if not found:
+            mk_args = ['mkdir', part] + (['-p', parent_id] if parent_id else []) + ['-F', 'json']
+            out = pikpak_mod.run_cli(*mk_args)
+            try:
+                data = json.loads(out or '{}')
+                found = str(data.get('id') or (data.get('file') or {}).get('id') or '')
+            except ValueError:
+                found = ''
+            if not found:
+                listing = pikpak_mod.parse_listing(pikpak_mod.run_cli(*ls_args))
+                for item in listing['items']:
+                    if item['name'] == part and item['kind'] == 'folder':
+                        found = item['id']
+                        break
+        if not found:
+            raise ValueError(f'Could not create PikPak folder: {part}')
+        parent_id = found
+    return parent_id
+
+
+def _upload_file_to_pikpak(
+    src: Path,
+    parent_id: str,
+    on_proc: Callable[[Any], None] | None = None,
+) -> None:
+    from . import pikpak as pikpak_mod
+    out_file = tempfile.TemporaryFile(mode='w+b')
+    err_file = tempfile.TemporaryFile(mode='w+b')
+    try:
+        cmd = [pikpak_mod.cli_bin(), 'upload', str(src), '-p', parent_id, '-F', 'json']
+        proc = subprocess.Popen(
+            cmd, stdout=out_file, stderr=err_file, stdin=subprocess.DEVNULL,
+        )
+        if on_proc is not None:
+            on_proc(proc)
+        try:
+            proc.wait(timeout=6 * 3600)
+        finally:
+            if on_proc is not None:
+                on_proc(None)
+        if proc.returncode != 0:
+            err_file.seek(0)
+            err = err_file.read(65536).decode('utf-8', 'replace')
+            raise ValueError(f'PikPak upload failed: {pikpak_mod.cli_reason(err)}')
+    finally:
+        for fh in (out_file, err_file):
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+
+def _upload_file_to_gdrive(
+    src: Path,
+    folder_path: str,
+    on_pct: Callable[[int], None] | None = None,
+    on_proc: Callable[[Any], None] | None = None,
+) -> None:
+    exe = rclone_bin()
+    rem = gdrive_remote()
+    parts = [sanitize_segment(p) for p in str(folder_path or '').split('/') if p.strip()]
+    remote_rel = '/'.join([*parts, src.name])
+    cmd = [
+        exe, 'copyto', str(src), f'{rem}:{remote_rel}',
+        '--stats', '1s', '--stats-one-line',
+        '--stats-log-level', 'NOTICE', '--log-level', 'NOTICE',
+        '--drive-skip-gdocs',
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        text=True,
+        errors='replace',
+    )
+    if on_proc is not None:
+        on_proc(proc)
+    tail: list[str] = []
+    try:
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            text = line.strip()
+            if not text:
+                continue
+            tail.append(text)
+            del tail[:-12]
+            hits = _PCT_RE.findall(text)
+            if hits and on_pct is not None:
+                on_pct(min(99, int(hits[-1])))
+        proc.wait()
+    finally:
+        if on_proc is not None:
+            on_proc(None)
+    if proc.returncode != 0:
+        reason = tail[-1][:220] if tail else f'exit code {proc.returncode}'
+        raise ValueError(f'Google Drive upload failed: {reason}')
+
+
+class CloudExportRunner:
+    """Single-worker queued background uploader to PikPak and/or Google Drive."""
+
+    def __init__(self, root: Path, *, notifier=None, history=None):
+        self.root = Path(root).resolve()
+        self._notifier = notifier
+        self._history = history
+        self._lock = threading.RLock()
+        self._state: dict[str, Any] = {'status': 'idle', 'queued': 0}
+        self._queue: list[dict[str, Any]] = []
+        self._thread: threading.Thread | None = None
+        self._cancelled = threading.Event()
+        self._active_proc: Any = None
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            snap = dict(self._state)
+            snap['queued'] = len(self._queue)
+            return snap
+
+    def cancel(self) -> dict[str, Any]:
+        with self._lock:
+            self._queue.clear()
+            self._cancelled.set()
+            if self._state.get('status') == 'running':
+                self._state['stage'] = 'cancelling'
+            proc = self._active_proc
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        return self.snapshot()
+
+    def enqueue(
+        self,
+        rel_path: str,
+        dest: str,
+        *,
+        remote_folder: str = '',
+        include_subtitles: bool = True,
+        delete_after_export: bool = False,
+    ) -> dict[str, Any]:
+        from . import pikpak as pikpak_mod
+        dest = str(dest or '').strip().lower()
+        if dest not in {'pikpak', 'gdrive', 'both'}:
+            raise ValueError('Export destination must be pikpak, gdrive, or both')
+        target = resolve_safe_path(self.root, rel_path, must_exist=True)
+        if target.suffix.lower() not in (VIDEO_EXTENSIONS | SUBTITLE_EXTENSIONS):
+            raise ValueError('Only video or subtitle files can be exported')
+        if dest in {'pikpak', 'both'} and not pikpak_mod.available():
+            raise ValueError('PikPak CLI is not installed on this server')
+        if dest in {'gdrive', 'both'} and not gdrive_available():
+            raise ValueError(f'Google Drive rclone remote "{gdrive_remote()}:" is not configured')
+
+        rel_norm = target.relative_to(self.root).as_posix()
+        item = {
+            'target': target,
+            'rel_path': rel_norm,
+            'dest': dest,
+            'remote_folder': str(remote_folder or '').strip(),
+            'include_subtitles': bool(include_subtitles),
+            'delete_after_export': bool(delete_after_export),
+        }
+        with self._lock:
+            if self._state.get('status') == 'running':
+                self._queue.append(item)
+                return self.snapshot()
+            self._cancelled.clear()
+            self._state = {
+                'status': 'running',
+                'path': rel_norm,
+                'dest': dest,
+                'stage': 'queued',
+                'percent': 0,
+                'started_at': int(time.time()),
+                'error': '',
+            }
+            self._thread = threading.Thread(
+                target=self._worker,
+                args=(item,),
+                daemon=True,
+                name='uav-web-export',
+            )
+            self._thread.start()
+            return self.snapshot()
+
+    def _worker(self, first_item: dict[str, Any]) -> None:
+        current: dict[str, Any] | None = first_item
+        while current is not None:
+            self._run_one(current)
+            with self._lock:
+                if self._queue:
+                    nxt = self._queue.pop(0)
+                    self._state = {
+                        'status': 'running',
+                        'path': nxt['rel_path'],
+                        'dest': nxt['dest'],
+                        'stage': 'queued',
+                        'percent': 0,
+                        'started_at': int(time.time()),
+                        'error': '',
+                    }
+                    current = nxt
+                else:
+                    current = None
+
+    def _set_stage(self, stage: str, percent: int | None = None) -> None:
+        with self._lock:
+            self._state['stage'] = stage
+            if percent is not None:
+                self._state['percent'] = max(0, min(100, int(percent)))
+
+    def _run_one(self, item: dict[str, Any]) -> None:
+        target: Path = item['target']
+        dest: str = item['dest']
+        custom_folder: str = item['remote_folder']
+        sub_dir = target.parent.relative_to(self.root).as_posix()
+        sub_dir = '' if sub_dir == '.' else sub_dir
+
+        files = _collect_export_files(target, item['include_subtitles'] and target.suffix.lower() in VIDEO_EXTENSIONS)
+        targets = ['pikpak', 'gdrive'] if dest == 'both' else [dest]
+        uploaded_to: list[str] = []
+        def _set_proc(p: Any) -> None:
+            with self._lock:
+                self._active_proc = p
+
+        try:
+            total_ops = max(1, len(targets) * len(files))
+            done_ops = 0
+            for provider in targets:
+                if self._cancelled.is_set():
+                    raise ValueError('Cancelled by user')
+                base = custom_folder or default_cloud_folder(provider)
+                folder_path = f'{base}/{sub_dir}' if sub_dir else base
+                if provider == 'pikpak':
+                    self._set_stage(f'pikpak:{folder_path}', int((done_ops / total_ops) * 100))
+                    parent_id = ensure_pikpak_folder(folder_path)
+                    for fpath in files:
+                        if self._cancelled.is_set():
+                            raise ValueError('Cancelled by user')
+                        self._set_stage(f'pikpak:{fpath.name}', int((done_ops / total_ops) * 100))
+                        _upload_file_to_pikpak(fpath, parent_id, on_proc=_set_proc)
+                        done_ops += 1
+                    uploaded_to.append(f'PikPak:/{folder_path}')
+                elif provider == 'gdrive':
+                    for fpath in files:
+                        if self._cancelled.is_set():
+                            raise ValueError('Cancelled by user')
+                        base_pct = int((done_ops / total_ops) * 100)
+                        span_pct = max(1, int(100 / total_ops))
+                        self._set_stage(f'gdrive:{fpath.name}', base_pct)
+                        _upload_file_to_gdrive(
+                            fpath,
+                            folder_path,
+                            on_pct=lambda p, b=base_pct, s=span_pct: self._set_stage(
+                                f'gdrive:{fpath.name}', b + int((p / 100.0) * s),
+                            ),
+                            on_proc=_set_proc,
+                        )
+                        done_ops += 1
+                    uploaded_to.append(f'GDrive:{folder_path}')
+            cleaned = False
+            if item.get('delete_after_export'):
+                for fpath in files:
+                    try:
+                        if fpath.is_file():
+                            fpath.unlink()
+                            cleaned = True
+                    except OSError:
+                        pass
+            with self._lock:
+                self._state.update({
+                    'status': 'completed',
+                    'stage': 'done',
+                    'percent': 100,
+                    'uploaded_to': uploaded_to,
+                    'file_count': len(files),
+                    'deleted_local': cleaned,
+                    'finished_at': int(time.time()),
+                })
+            if self._notifier:
+                self._notifier.notify(
+                    'completed',
+                    f'Cloud Export completed ({", ".join(uploaded_to)})',
+                    item['rel_path'] + (' (local file cleaned)' if cleaned else ''),
+                )
+            if self._history:
+                self._history.record(
+                    'export', 'completed', item['rel_path'],
+                    detail=', '.join(uploaded_to) + (' (local cleaned)' if cleaned else ''),
+                )
+        except Exception as exc:
+            cancelled = self._cancelled.is_set()
+            with self._lock:
+                self._state.update({
+                    'status': 'cancelled' if cancelled else 'failed',
+                    'error': 'Cancelled by user' if cancelled else (str(exc)[:300] or 'Cloud export failed'),
+                    'finished_at': int(time.time()),
+                })
+            if self._notifier and not cancelled:
+                self._notifier.notify('failed', 'Cloud Export failed', f"{item['rel_path']}: {exc}")
+            if self._history:
+                self._history.record(
+                    'export', 'cancelled' if cancelled else 'failed', item['rel_path'],
+                    detail='Cancelled by user' if cancelled else str(exc)[:200],
+                )
+
+
+class ConvertRunner:
+    """Single-worker queued FFmpeg converter (MKV/AVI/WMV -> MP4) with pipeline chaining."""
+
+    def __init__(self, root: Path, *, enhance_runner=None, subtitle_runner=None, export_runner: CloudExportRunner | None = None, notifier=None, history=None):
+        self.root = Path(root).resolve()
+        self._enhance_runner = enhance_runner
+        self._subtitle_runner = subtitle_runner
+        self._export_runner = export_runner
+        self._notifier = notifier
+        self._history = history
+        self._lock = threading.RLock()
+        self._state: dict[str, Any] = {'status': 'idle', 'queued': 0}
+        self._queue: list[dict[str, Any]] = []
+        self._thread: threading.Thread | None = None
+        self._cancelled = threading.Event()
+        self._active_proc: Any = None
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            snap = dict(self._state)
+            snap['queued'] = len(self._queue)
+            return snap
+
+    def cancel(self) -> dict[str, Any]:
+        with self._lock:
+            self._queue.clear()
+            self._cancelled.set()
+            if self._state.get('status') == 'running':
+                self._state['stage'] = 'cancelling'
+            proc = self._active_proc
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        return self.snapshot()
+
+    def enqueue(
+        self,
+        rel_path: str,
+        preset: str = 'mp4_smart',
+        *,
+        delete_source: bool = False,
+        then_enhance: str = 'none',
+        then_subtitle: str = 'none',
+        export_dest: str = 'none',
+        export_folder: str = '',
+        delete_after_export: bool = False,
+    ) -> dict[str, Any]:
+        if preset not in CONVERT_PRESETS:
+            raise ValueError(f'Unsupported convert preset: {preset}')
+        then_enhance_clean = str(then_enhance or 'none').strip()
+        if then_enhance_clean != 'none':
+            from .enhance import ENHANCE_PRESETS
+            if then_enhance_clean == 'remove_watermark' or then_enhance_clean not in ENHANCE_PRESETS:
+                raise ValueError(f'Unsupported enhance preset: {then_enhance_clean}')
+        export_dest = str(export_dest or 'none').strip().lower()
+        if export_dest not in _EXPORT_DESTS:
+            raise ValueError('Unsupported export destination')
+        if shutil.which('ffmpeg') is None:
+            raise ValueError('ffmpeg is not installed on this server')
+        video = resolve_safe_path(self.root, rel_path, must_exist=True)
+        if video.suffix.lower() not in VIDEO_EXTENSIONS:
+            raise ValueError('Only video files can be converted')
+        rel_norm = video.relative_to(self.root).as_posix()
+
+        item = {
+            'video': video,
+            'rel_path': rel_norm,
+            'preset': preset,
+            'delete_source': bool(delete_source),
+            'then_enhance': str(then_enhance or 'none').strip(),
+            'then_subtitle': str(then_subtitle or 'none').strip(),
+            'export_dest': export_dest,
+            'export_folder': str(export_folder or '').strip(),
+            'delete_after_export': bool(delete_after_export),
+        }
+        with self._lock:
+            if self._state.get('status') == 'running':
+                self._queue.append(item)
+                return self.snapshot()
+            self._cancelled.clear()
+            self._state = {
+                'status': 'running',
+                'path': rel_norm,
+                'preset': preset,
+                'stage': 'probing',
+                'percent': 0,
+                'started_at': int(time.time()),
+                'error': '',
+            }
+            self._thread = threading.Thread(
+                target=self._worker,
+                args=(item,),
+                daemon=True,
+                name='uav-web-convert',
+            )
+            self._thread.start()
+            return self.snapshot()
+
+    def _worker(self, first_item: dict[str, Any]) -> None:
+        current: dict[str, Any] | None = first_item
+        while current is not None:
+            self._run_one(current)
+            with self._lock:
+                if self._queue:
+                    nxt = self._queue.pop(0)
+                    self._state = {
+                        'status': 'running',
+                        'path': nxt['rel_path'],
+                        'preset': nxt['preset'],
+                        'stage': 'probing',
+                        'percent': 0,
+                        'started_at': int(time.time()),
+                        'error': '',
+                    }
+                    current = nxt
+                else:
+                    current = None
+
+    def _run_one(self, item: dict[str, Any]) -> None:
+        video: Path = item['video']
+        preset: str = item['preset']
+        spec = CONVERT_PRESETS[preset]
+        ext = str(spec['ext'])
+        target_name = video.stem + ext
+        out_path = video.parent / target_name
+        if out_path == video or out_path.exists():
+            out_path = video.parent / f'{video.stem}.converted{ext}'
+            if out_path.exists():
+                out_path = video.parent / f'{video.stem}.converted_{int(time.time())}{ext}'
+
+        fd, tmp_name = tempfile.mkstemp(prefix='.conv_', suffix=ext, dir=str(video.parent))
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        err_file = tempfile.TemporaryFile(mode='w+b')
+        try:
+            info = probe_streams(video)
+            duration_us = max(0.0, float(info.get('duration_s') or 0.0) * 1_000_000.0)
+            argv, strategy = build_convert_argv(video, tmp_path, preset, info)
+            with self._lock:
+                self._state['stage'] = strategy
+                self._state['percent'] = 1
+
+            proc = subprocess.Popen(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=err_file,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                errors='replace',
+            )
+            with self._lock:
+                self._active_proc = proc
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                if self._cancelled.is_set():
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                    break
+                line = raw_line.strip()
+                if duration_us > 0:
+                    m = _OUT_TIME_US_RE.match(line)
+                    if m:
+                        pct = min(99, max(1, int((float(m.group(1)) / duration_us) * 100)))
+                        with self._lock:
+                            self._state['percent'] = pct
+            proc.wait()
+            with self._lock:
+                self._active_proc = None
+            if self._cancelled.is_set():
+                raise ValueError('Cancelled by user')
+            if proc.returncode != 0 or not tmp_path.is_file() or tmp_path.stat().st_size == 0:
+                err_file.seek(0)
+                err = err_file.read(32768).decode('utf-8', 'replace').strip()
+                last = err.splitlines()[-1] if err else f'exit code {proc.returncode}'
+                raise ValueError(f'Convert failed: {last[:220]}')
+
+            os.replace(tmp_path, out_path)
+            _copy_sidecars(video, out_path)
+            if item['delete_source'] and video != out_path and video.is_file():
+                try:
+                    video.unlink()
+                except OSError:
+                    pass
+
+            rel_out = out_path.relative_to(self.root).as_posix()
+            with self._lock:
+                self._state.update({
+                    'status': 'completed',
+                    'stage': strategy,
+                    'percent': 100,
+                    'output': rel_out,
+                    'finished_at': int(time.time()),
+                })
+
+            then_sub = item['then_subtitle']
+            then_enh = item['then_enhance']
+            export_dest = item['export_dest']
+            export_folder = item['export_folder']
+
+            del_after = bool(item.get('delete_after_export', False))
+            if self._notifier and then_enh == 'none' and export_dest == 'none':
+                self._notifier.notify('completed', f'Convert ({preset}) completed', rel_out)
+            if self._history:
+                out_sz = out_path.stat().st_size if out_path.is_file() else 0
+                self._history.record('convert', 'completed', rel_out, detail=f'{preset} ({strategy})', size=out_sz)
+
+            if then_sub and then_sub != 'none' and self._subtitle_runner is not None:
+                try:
+                    self._subtitle_runner.start(rel_out, then_sub)
+                except Exception:
+                    pass
+
+            if then_enh and then_enh != 'none' and self._enhance_runner is not None:
+                cb = None
+                if export_dest != 'none' and self._export_runner is not None:
+                    def _export_after_enhance(enh_rel: str, d=export_dest, f=export_folder, da=del_after):
+                        self._export_runner.enqueue(
+                            enh_rel, d, remote_folder=f, include_subtitles=True, delete_after_export=da,
+                        )
+                    cb = _export_after_enhance
+                try:
+                    self._enhance_runner.enqueue(rel_out, then_enh, preview=False, on_complete=cb)
+                except Exception:
+                    pass
+            elif export_dest != 'none' and self._export_runner is not None:
+                try:
+                    self._export_runner.enqueue(
+                        rel_out, export_dest, remote_folder=export_folder,
+                        include_subtitles=True, delete_after_export=del_after,
+                    )
+                except Exception:
+                    pass
+        except Exception as exc:
+            cancelled = self._cancelled.is_set()
+            with self._lock:
+                self._active_proc = None
+                self._state.update({
+                    'status': 'cancelled' if cancelled else 'failed',
+                    'error': 'Cancelled by user' if cancelled else (str(exc)[:300] or 'Convert failed'),
+                    'finished_at': int(time.time()),
+                })
+            if self._notifier and not cancelled:
+                self._notifier.notify('failed', f'Convert ({preset}) failed', f"{item['rel_path']}: {exc}")
+            if self._history:
+                self._history.record(
+                    'convert', 'cancelled' if cancelled else 'failed', item['rel_path'],
+                    detail='Cancelled by user' if cancelled else str(exc)[:200],
+                )
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+            try:
+                err_file.close()
+            except OSError:
+                pass

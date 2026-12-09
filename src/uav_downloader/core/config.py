@@ -35,7 +35,7 @@ _proxy_mode_cache = _PROXY_UNSET
 _system_proxy_cache = _PROXY_UNSET
 CF_OVERRIDES = {}
 VALID_RESOLUTION_PREFS = {'highest', 'lowest', '1080', '720', '480', '360'}
-VALID_SUBTITLE_PREFS = {'none', 'ja', 'en', 'zh', 'all'}
+VALID_SUBTITLE_PREFS = {'none', 'ja', 'en', 'zh', 'th', 'all'}
 VALID_FILENAME_MODES = {'full-title', 'code-only'}
 DEFAULT_FILENAME_TEMPLATE = '{title}'
 FILENAME_TEMPLATE_FIELDS = frozenset({'title', 'code', 'site'})
@@ -181,6 +181,25 @@ def set_subtitle_pref(pref):
         with _prefs_lock:
             prefs = _load_prefs()
             prefs['subtitle_mode'] = pref
+            _save_prefs(prefs)
+    except Exception:
+        pass
+
+
+def get_organize_by_actress() -> bool:
+    env = str(os.environ.get('UAV_ORGANIZE_BY_ACTRESS') or '').strip().lower()
+    if env in {'1', 'true', 'yes', 'on'}:
+        return True
+    if env in {'0', 'false', 'no', 'off'}:
+        return False
+    return bool(_load_prefs().get('organize_by_actress', False))
+
+
+def set_organize_by_actress(enabled: bool):
+    try:
+        with _prefs_lock:
+            prefs = _load_prefs()
+            prefs['organize_by_actress'] = bool(enabled)
             _save_prefs(prefs)
     except Exception:
         pass

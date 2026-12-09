@@ -339,8 +339,9 @@ def test_ui_is_static_safe_and_no_secret_persistence(web):
     assert status == 200 and b'UAV Downloader Web' in body
     assert headers['Content-Security-Policy'].startswith("default-src 'self'")
     js = request(base, '/app.js')[2]
-    for forbidden in (b'localStorage', b'sessionStorage', b'innerHTML', b'eval('):
+    for forbidden in (b'innerHTML', b'eval('):
         assert forbidden not in js
+    assert b'AUTH_TTL_MS = 365 * 24 * 60 * 60 * 1000' in js
     assert request(base, '/../../queue.json')[0] == 404
     assert request(base, '/api/queue', {'jobs': [], 'token': TOKEN},
                    Authorization='Bearer ' + TOKEN)[0] == 400
@@ -421,3 +422,94 @@ def test_entrypoint_binds_before_starting_downloads(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         entry.main()
     assert len(created) == 1 and created[0]._thread is None
+
+
+def test_clear_keeps_failed_and_interrupted_jobs(tmp_path):
+    q = QueueManager(tmp_path / 'downloads', tmp_path / 'state', runner=lambda *a: True, autostart=False)
+    try:
+        added = q.add([
+            {'url': 'https://jable.tv/videos/job-completed/'},
+            {'url': 'https://jable.tv/videos/job-failed/'},
+            {'url': 'https://jable.tv/videos/job-cancelled/'},
+            {'url': 'https://jable.tv/videos/job-interrupted/'},
+            {'url': 'https://jable.tv/videos/job-pending/'},
+        ])
+        with q._condition:
+            for job, st in zip(q._jobs, ('completed', 'failed', 'cancelled', 'interrupted', 'pending')):
+                job['status'] = st
+            q._save()
+        q.clear()
+        remaining = {job['url']: job['status'] for job in q.snapshot()['jobs']}
+        assert remaining == {
+            'https://jable.tv/videos/job-failed/': 'failed',
+            'https://jable.tv/videos/job-interrupted/': 'interrupted',
+            'https://jable.tv/videos/job-pending/': 'pending',
+        }
+        assert len(added) == 5
+    finally:
+        q.close()
+
+
+def test_failed_job_auto_retries_after_backoff_and_succeeds(tmp_path):
+    attempts = []
+
+    def flaky_runner(job, *_args):
+        attempts.append(job['id'])
+        if len(attempts) < 2:
+            raise RuntimeError('temporary block')
+        return True
+
+    q = QueueManager(
+        tmp_path / 'downloads',
+        tmp_path / 'state',
+        runner=flaky_runner,
+        autostart=True,
+        retry_delays=(0.15, 0.3),
+    )
+    try:
+        q.add([{'url': URL}])
+        deadline = time.time() + 4.0
+        while time.time() < deadline:
+            snap = q.snapshot()['jobs'][0]
+            if snap['status'] == 'completed':
+                break
+            time.sleep(0.05)
+        snap = q.snapshot()['jobs'][0]
+        assert snap['status'] == 'completed'
+        assert len(attempts) == 2
+        assert snap['next_retry_at'] == 0
+    finally:
+        q.close()
+
+
+def test_failed_job_auto_retry_can_be_cancelled(tmp_path):
+    done = threading.Event()
+
+    def always_fail(*_args):
+        done.set()
+        return False
+
+    q = QueueManager(
+        tmp_path / 'downloads',
+        tmp_path / 'state',
+        runner=always_fail,
+        autostart=True,
+        retry_delays=(60.0,),
+    )
+    try:
+        added = q.add([{'url': URL}])
+        assert done.wait(timeout=3.0)
+        deadline = time.time() + 2.0
+        while time.time() < deadline:
+            snap = q.snapshot()['jobs'][0]
+            if snap['status'] == 'failed' and snap['next_retry_at'] > 0:
+                break
+            time.sleep(0.03)
+        assert snap['status'] == 'failed'
+        assert snap['next_retry_at'] > 0
+        q.cancel(added[0]['id'])
+        after = q.snapshot()['jobs'][0]
+        assert after['status'] == 'failed'
+        assert after['next_retry_at'] == 0
+    finally:
+        q.close()

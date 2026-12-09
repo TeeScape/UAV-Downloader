@@ -47,7 +47,7 @@ def test_manual_edits_survive_and_lose_managed_ownership(media):
     paths['zh-TW'].write_text('Hand corrected translation', encoding='utf-8')
     video.write_bytes(b'new timeline')
     removed = engine.invalidate_stale_managed_subtitles(video)
-    assert set(removed) == {str(paths['ja']), str(paths['en'])}
+    assert set(removed) == {str(paths['ja']), str(paths['en']), str(paths['th'])}
     assert paths['zh-TW'].read_text() == 'Hand corrected translation'
     assert json.loads(provenance.read_text())['tracks'] == {}
 
@@ -100,7 +100,7 @@ def test_cancel_after_first_removal_is_retryable(media, monkeypatch):
     assert not paths['ja'].exists() and paths['en'].exists()
     assert 'ja' not in json.loads(provenance.read_text())['tracks']
     monkeypatch.setattr(engine.os, 'remove', remove)
-    assert len(engine.invalidate_stale_managed_subtitles(video)) == 2
+    assert len(engine.invalidate_stale_managed_subtitles(video)) == len(paths) - 1
 
 
 def test_manifest_failure_after_removal_recovers_on_retry(media, monkeypatch):
@@ -159,7 +159,7 @@ def test_legacy_owned_provenance_is_recognized(media):
     legacy.write_text(json.dumps(manifest))
     provenance.unlink()
     video.write_bytes(b'new timeline')
-    assert len(engine.invalidate_stale_managed_subtitles(video)) == 3
+    assert len(engine.invalidate_stale_managed_subtitles(video)) == len(paths)
     assert all(not path.exists() for path in paths.values())
 
 
