@@ -225,11 +225,15 @@ class SiteMissAV(M3U8Crawler):
     _shared_scraper = None
     _scraper_lock = threading.Lock()
 
+    @classmethod
+    def _skip_dead_enabled(cls) -> bool:
+        return os.environ.get('UAV_MISSAV_SKIP_DEAD', '').strip().lower() in {'1', 'true', 'yes', 'on'}
+
     def _scrape(self, task):
         with self._segment_request_gate:
-            # Admit no more queued requests after repeated explicit denials.
-            # Already-started workers may finish; keep every verified segment.
-            if len(getattr(self, '_denied_indices', ())) >= 3:
+            # Admit no more queued requests after repeated explicit denials
+            # unless skip-dead-segments mode is enabled.
+            if not self._skip_dead_enabled() and len(getattr(self, '_denied_indices', ())) >= 3:
                 with self._speed_lock:
                     self._denial_deferred += 1
                 return False

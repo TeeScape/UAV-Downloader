@@ -1008,7 +1008,7 @@ class M3U8Crawler:
         except Exception:
             return False
 
-    def _mergeMp4Chunks(self):
+    def _mergeMp4Chunks(self, allow_missing=False):
         start_time = time.time()
         saveName = self._get_video_savename()
         part = saveName + '.part'
@@ -1039,6 +1039,9 @@ class M3U8Crawler:
                         return 0
                     seg = self._seg_savename(idx)
                     if not os.path.exists(seg):
+                        if allow_missing:
+                            remaining -= 1
+                            continue
                         if not self._cancel_job:
                             print(f"\n片段 {idx} 遺失, 合成失敗!!!", flush=True)
                         return 0
@@ -1338,9 +1341,10 @@ class M3U8Crawler:
             if not tasks:
                 break
             self._round_failures = {}
+            skip_dead_active = callable(getattr(self, '_skip_dead_enabled', None)) and self._skip_dead_enabled()
             if self.respect_segment_denials:
                 tasks.sort(key=lambda task: task[0])
-                if round_num == 1 and self._cached_at_start:
+                if round_num == 1 and self._cached_at_start and not skip_dead_active:
                     # On resume, do not spend a whole batch before learning
                     # whether the first missing segment is still refused.
                     first = tasks[0]
@@ -1447,9 +1451,22 @@ class M3U8Crawler:
     def _transfer_segments(self):
         if not self._cancel_job:
             self._prepareCrawl()
-        if not self._cancel_job and not self._pending_set:
+        skip_dead = callable(getattr(self, '_skip_dead_enabled', None)) and self._skip_dead_enabled()
+        can_partial_merge = False
+        if not self._cancel_job and self._pending_set and skip_dead:
+            total_segs = len(self._tsList)
+            pending_indices = {idx for idx, _u in self._pending_set}
+            denied_set = set(getattr(self, '_denied_indices', ()))
+            downloaded = total_segs - len(pending_indices)
+            if total_segs > 0 and pending_indices <= denied_set and downloaded >= max(10, int(total_segs * 0.5)):
+                print(
+                    f'[SkipDead] Skipping {len(pending_indices)} dead 403 segments; merging {downloaded}/{total_segs} segments...',
+                    flush=True,
+                )
+                can_partial_merge = True
+        if not self._cancel_job and (not self._pending_set or can_partial_merge):
             self._progress_unit = 'postprocess'
-            merged = self._mergeMp4Chunks()
+            merged = self._mergeMp4Chunks(allow_missing=can_partial_merge)
             if not merged and not self._cancel_job:
                 raise Exception("merge/publish failed")
         elif not self._cancel_job:
