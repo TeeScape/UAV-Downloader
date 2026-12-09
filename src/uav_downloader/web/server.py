@@ -605,14 +605,24 @@ def make_server(host, port, token, queue, allowed_hosts=None):
                     added, duplicates = queue.add_checked(data['jobs'])
                     self._send(201 if added else 200, {'jobs': added, 'duplicates': duplicates})
                     return
-                if self.path in {'/api/resume', '/api/clear'}:
+                if self.path in {'/api/resume', '/api/clear', '/api/clear-failed'}:
                     if data:
                         raise ValueError('Expected an empty object')
-                    (queue.resume if self.path == '/api/resume' else queue.clear)()
-                elif self.path in {'/api/cancel', '/api/retry'}:
+                    if self.path == '/api/resume':
+                        queue.resume()
+                    elif self.path == '/api/clear':
+                        queue.clear()
+                    else:
+                        queue.clear_failed()
+                elif self.path in {'/api/cancel', '/api/retry', '/api/remove'}:
                     if set(data) != {'id'} or not isinstance(data['id'], str):
                         raise ValueError('Expected only id')
-                    (queue.cancel if self.path == '/api/cancel' else queue.retry)(data['id'])
+                    if self.path == '/api/cancel':
+                        queue.cancel(data['id'])
+                    elif self.path == '/api/retry':
+                        queue.retry(data['id'])
+                    else:
+                        queue.remove(data['id'])
                 elif self.path == '/api/library/subtitle/read':
                     if set(data) != {'path'} or not isinstance(data['path'], str):
                         raise ValueError('Expected only path')

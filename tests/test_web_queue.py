@@ -600,3 +600,22 @@ def test_add_checked_skips_duplicate_queue_and_disk_files(tmp_path):
         assert 'Already in queue' in dups2[0]['reason']
     finally:
         q.close()
+
+
+def test_remove_job_and_clear_failed(tmp_path):
+    q = QueueManager(tmp_path / 'downloads', tmp_path / 'state', runner=lambda *a: False, autostart=False)
+    try:
+        a, b = q.add([{'url': URL}, {'url': URL.replace('123', '456')}])
+        # Active/pending job cannot be removed
+        with pytest.raises(ValueError, match='Cancel active job'):
+            q.remove(a['id'])
+        # Mark both failed
+        with q._condition:
+            q._jobs[0]['status'] = 'failed'
+            q._jobs[1]['status'] = 'failed'
+        q.remove(a['id'])
+        assert [j['id'] for j in q.snapshot()['jobs']] == [b['id']]
+        q.clear_failed()
+        assert q.snapshot()['jobs'] == []
+    finally:
+        q.close()

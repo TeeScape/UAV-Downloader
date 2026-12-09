@@ -82,7 +82,7 @@ function render(data) {
     card.append(node("p",count+" · "+(job.speed_bps/1048576).toFixed(2)+" MiB/s · "+job.resolution+retryNote,"meta"));
     const actions=node("div",undefined,"actions");
     if(["pending","running"].includes(job.status)) {const button=node("button","Cancel");button.dataset.control="cancel";button.onclick=()=>action("/api/cancel",{id:job.id});actions.append(button);}
-    if(["failed","cancelled","interrupted","completed"].includes(job.status)) {const button=node("button","Retry");button.dataset.control="retry";button.onclick=()=>action("/api/retry",{id:job.id});actions.append(button);}
+    if(["failed","cancelled","interrupted","completed"].includes(job.status)) {const button=node("button","Retry");button.dataset.control="retry";button.onclick=()=>action("/api/retry",{id:job.id});actions.append(button);const remBtn=node("button","Remove");remBtn.dataset.control="remove";remBtn.onclick=()=>action("/api/remove",{id:job.id});actions.append(remBtn);}
     if(job.status==="failed" && job.next_retry_at > 0) {const stopBtn=node("button","Stop auto-retry");stopBtn.dataset.control="stop-retry";stopBtn.onclick=()=>action("/api/cancel",{id:job.id});actions.append(stopBtn);}
     card.append(actions);
     const details=node("details"), summary=node("summary","Event log");
@@ -1693,6 +1693,7 @@ $("add").onclick=async()=>{
   }
 };
 $("clear").onclick=()=>action("/api/clear",{});
+if ($("clear-failed")) $("clear-failed").onclick=()=>action("/api/clear-failed",{},"Cleared failed jobs");
 $("resume").onclick=()=>{if(confirm("Have you checked disk health and free space?"))action("/api/resume",{});};
 if ($("lib-player-close")) $("lib-player-close").onclick = closeVideoPlayer;
 if ($("lib-upload-toggle")) $("lib-upload-toggle").onclick = () => { const el = $("upload-drawer"); if (el) el.hidden = !el.hidden; };

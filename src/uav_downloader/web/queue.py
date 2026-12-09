@@ -449,6 +449,19 @@ class QueueManager:
             self._jobs = [job for job in self._jobs if job['status'] not in CLEARABLE]
             self._save()
 
+    def clear_failed(self):
+        with self._condition:
+            self._jobs = [job for job in self._jobs if job['status'] not in {'failed', 'interrupted'}]
+            self._save()
+
+    def remove(self, identity):
+        with self._condition:
+            job = self._find(identity)
+            if job['status'] not in TERMINAL:
+                raise ValueError('Cancel active job before removing')
+            self._jobs = [j for j in self._jobs if j['id'] != identity]
+            self._save()
+
     def resume(self):
         with self._condition:
             self._halted = False
