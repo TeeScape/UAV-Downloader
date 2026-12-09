@@ -602,7 +602,8 @@ def make_server(host, port, token, queue, allowed_hosts=None):
                 if self.path == '/api/queue':
                     if set(data) != {'jobs'}:
                         raise ValueError('Expected only jobs')
-                    self._send(201, {'jobs': queue.add(data['jobs'])})
+                    added, duplicates = queue.add_checked(data['jobs'])
+                    self._send(201 if added else 200, {'jobs': added, 'duplicates': duplicates})
                     return
                 if self.path in {'/api/resume', '/api/clear'}:
                     if data:

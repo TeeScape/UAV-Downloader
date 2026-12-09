@@ -15,6 +15,7 @@ import uuid
 from uav_downloader import sites
 from uav_downloader.core.storage import StorageWriteError
 from uav_downloader.core.video_identity import MISSAV_VIDEO_HOSTS
+from .library import VIDEO_EXTENSIONS
 
 MAX_JOBS = 1000
 MAX_STATE_BYTES = 2 * 1024 * 1024
@@ -24,6 +25,64 @@ STATUSES = TERMINAL | {'pending', 'running', 'cancelling'}
 QUALITIES = {'highest', 'lowest', '1080', '720', '480', '360'}
 STORAGE_STOP = 'Storage I/O failed; check the disk, then explicitly resume'
 AUTO_RETRY_DELAYS: tuple[float, ...] = (120.0, 300.0, 900.0, 1800.0, 3600.0)
+
+
+_VIDEO_CODE_RE = re.compile(r'(?<![a-z0-9])([a-z]{2,8}-\d{2,6})(?![a-z0-9])', re.IGNORECASE)
+
+
+def _norm_url(url: str) -> str:
+    try:
+        p = urlsplit(str(url or '').strip())
+        path = p.path.rstrip('/') or '/'
+        q = f'?{p.query}' if p.query else ''
+        return f'{p.scheme.lower()}://{(p.hostname or "").lower()}{path}{q}'
+    except Exception:
+        return str(url or '').strip().lower().rstrip('/')
+
+
+def _extract_video_code(text: str) -> str:
+    m = _VIDEO_CODE_RE.search(str(text or ''))
+    return m.group(1).lower() if m else ''
+
+
+def _scan_existing_videos(root: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Return ``(url_to_rel, code_to_rel)`` for existing video files under ``root``."""
+    url_to_rel: dict[str, str] = {}
+    code_to_rel: dict[str, str] = {}
+    root_res = Path(root).resolve()
+    if not root_res.is_dir():
+        return url_to_rel, code_to_rel
+    for dirpath, dirnames, filenames in os.walk(root_res, followlinks=False):
+        dirnames[:] = [d for d in dirnames if not d.startswith('.')]
+        cur = Path(dirpath)
+        videos_by_stem: dict[str, Path] = {}
+        for fn in filenames:
+            if fn.startswith('.'):
+                continue
+            fp = cur / fn
+            if fp.is_symlink():
+                continue
+            if fp.suffix.lower() in VIDEO_EXTENSIONS:
+                rel = fp.relative_to(root_res).as_posix()
+                videos_by_stem[fp.stem] = fp
+                code = _extract_video_code(fp.stem)
+                if code and code not in code_to_rel:
+                    code_to_rel[code] = rel
+        for fn in filenames:
+            if not fn.endswith('.info.json') or fn.startswith('.'):
+                continue
+            stem = fn[:-len('.info.json')]
+            vpath = videos_by_stem.get(stem)
+            if vpath is None:
+                continue
+            try:
+                info = json.loads((cur / fn).read_text(encoding='utf-8'))
+            except Exception:
+                continue
+            u = info.get('url') if isinstance(info, dict) else None
+            if isinstance(u, str) and u.strip():
+                url_to_rel.setdefault(_norm_url(u), vpath.relative_to(root_res).as_posix())
+    return url_to_rel, code_to_rel
 
 
 def _parse_retry_delays() -> tuple[float, ...]:
@@ -303,20 +362,55 @@ class QueueManager:
         return [{**job, 'logs': job['logs'].copy()} for job in jobs]
 
     def add(self, batch):
+        added, _dups = self.add_checked(batch, skip_duplicates=False)
+        return added
+
+    def add_checked(self, batch, *, skip_duplicates: bool = True):
         if not isinstance(batch, list) or not 1 <= len(batch) <= 100:
             raise ValueError('Provide 1 to 100 jobs')
-        jobs = [self._new_job(validate_job(raw)) for raw in batch]
+        validated = [validate_job(raw) for raw in batch]
+        url_to_rel, code_to_rel = _scan_existing_videos(self.root) if skip_duplicates else ({}, {})
         with self._condition:
-            if self._closed or len(self._jobs) + len(jobs) > MAX_JOBS:
+            existing_jobs: dict[str, str] = {}
+            if skip_duplicates:
+                for j in self._jobs:
+                    if j.get('status') in {'pending', 'running', 'cancelling', 'completed'}:
+                        existing_jobs.setdefault(_norm_url(j.get('url', '')), str(j.get('status')))
+            seen_batch: set[str] = set()
+            to_add = []
+            duplicates = []
+            for settings in validated:
+                u = settings['url']
+                nu = _norm_url(u)
+                dup_reason = None
+                if skip_duplicates:
+                    if nu in seen_batch:
+                        dup_reason = f'Duplicate URL in batch: {u}'
+                    elif nu in existing_jobs:
+                        dup_reason = f'Already in queue ({existing_jobs[nu]}): {u}'
+                    elif nu in url_to_rel:
+                        dup_reason = f'Duplicate file on disk: {url_to_rel[nu]}'
+                    else:
+                        code = _extract_video_code(u)
+                        if code and code in code_to_rel:
+                            dup_reason = f'Duplicate file ({code.upper()}): {code_to_rel[code]}'
+                if dup_reason is not None:
+                    duplicates.append({'url': u, 'reason': dup_reason})
+                    continue
+                seen_batch.add(nu)
+                to_add.append(settings)
+            if self._closed or len(self._jobs) + len(to_add) > MAX_JOBS:
                 raise ValueError('Queue is closed or full; clear finished jobs')
-            self._jobs.extend(jobs)
-            try:
-                self._save()
-            except Exception:
-                del self._jobs[-len(jobs):]
-                raise
-            self._condition.notify_all()
-            return self._client_rows(jobs)
+            jobs = [self._new_job(settings) for settings in to_add]
+            if jobs:
+                self._jobs.extend(jobs)
+                try:
+                    self._save()
+                except Exception:
+                    del self._jobs[-len(jobs):]
+                    raise
+                self._condition.notify_all()
+            return self._client_rows(jobs), duplicates
 
     def _find(self, identity):
         for job in self._jobs:

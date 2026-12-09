@@ -1658,7 +1658,40 @@ $("up-btn").onclick=()=>{
   xhr.onerror=()=>{btn.disabled=false;prog.hidden=true;status.textContent="";notice("Upload network error");};
   xhr.send(file);
 };
-$("add").onclick=async()=>{const urls=$("urls").value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean);if(!urls.length||urls.length>100){notice("Enter 1 to 100 URLs");return;}const autoEnh=$("auto_enhance")?$("auto_enhance").value:"none";const autoMux=$("auto_mux")?$("auto_mux").value:"none";const autoExp=$("auto_export")?$("auto_export").value:"none";const delAfter=$("delete_after_export")?$("delete_after_export").checked:false;const ok=await action("/api/queue",{jobs:urls.map(url=>({url,resolution:$("resolution").value,max_workers:Number($("workers").value),speed_limit_mib:Number($("limit").value),organize_by_actress:$("organize_by_actress").checked,subtitle_mode:$("subtitle_mode").value,auto_enhance:autoEnh,auto_mux:autoMux,auto_export:autoExp,delete_after_export:delAfter}))},"Added " + urls.length + (urls.length === 1 ? " video" : " videos") + " to queue");if(ok)$("urls").value="";};
+$("add").onclick=async()=>{
+  const urls=$("urls").value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean);
+  if(!urls.length||urls.length>100){notice("Enter 1 to 100 URLs");return;}
+  if(busy)return;
+  const active=session;
+  busy=true;
+  try{
+    const autoEnh=$("auto_enhance")?$("auto_enhance").value:"none";
+    const autoMux=$("auto_mux")?$("auto_mux").value:"none";
+    const autoExp=$("auto_export")?$("auto_export").value:"none";
+    const delAfter=$("delete_after_export")?$("delete_after_export").checked:false;
+    const res=await api("/api/queue",{jobs:urls.map(url=>({url,resolution:$("resolution").value,max_workers:Number($("workers").value),speed_limit_mib:Number($("limit").value),organize_by_actress:$("organize_by_actress").checked,subtitle_mode:$("subtitle_mode").value,auto_enhance:autoEnh,auto_mux:autoMux,auto_export:autoExp,delete_after_export:delAfter}))});
+    if(active!==session)return;
+    const added=Array.isArray(res.jobs)?res.jobs:[];
+    const dups=Array.isArray(res.duplicates)?res.duplicates:[];
+    if(added.length) await refresh();
+    if(dups.length){
+      const dupMsg=dups.map(d=>d.reason||d.url).join(" | ");
+      if(added.length){
+        notice("Added " + added.length + " video(s) · Skipped " + dups.length + " duplicate(s): " + dupMsg, false);
+      }else{
+        notice("Duplicate file — not downloaded: " + dupMsg, false);
+      }
+      $("urls").value=dups.map(d=>d.url).join("\n");
+    }else{
+      $("urls").value="";
+      notice("Added " + added.length + (added.length === 1 ? " video" : " videos") + " to queue", true);
+    }
+  }catch(error){
+    if(active===session)notice(error.message);
+  }finally{
+    if(active===session)busy=false;
+  }
+};
 $("clear").onclick=()=>action("/api/clear",{});
 $("resume").onclick=()=>{if(confirm("Have you checked disk health and free space?"))action("/api/resume",{});};
 if ($("lib-player-close")) $("lib-player-close").onclick = closeVideoPlayer;

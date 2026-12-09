@@ -561,3 +561,42 @@ def test_auto_pipeline_validation_and_completion_callback(tmp_path):
         assert seen[0]['auto_export'] == 'both'
     finally:
         q.close()
+
+
+def test_add_checked_skips_duplicate_queue_and_disk_files(tmp_path):
+    dl = tmp_path / 'downloads'
+    actress = dl / 'Yua Mikami'
+    actress.mkdir(parents=True)
+    # Existing video + .info.json on disk
+    (actress / 'SSIS-001.mp4').write_bytes(b'video')
+    (actress / 'SSIS-001.info.json').write_text(
+        '{"url": "https://jable.tv/videos/ssis-001"}', encoding='utf-8'
+    )
+    # Orphaned .info.json without video file should NOT block re-downloading
+    (actress / 'ORPHAN-999.info.json').write_text(
+        '{"url": "https://jable.tv/videos/orphan-999/"}', encoding='utf-8'
+    )
+
+    q = QueueManager(dl, tmp_path / 'state', runner=lambda *a: True, autostart=False)
+    try:
+        # 1) Same URL as .info.json (with trailing slash) -> skipped
+        # 2) Different site/URL with same video code SSIS-001 -> skipped
+        # 3) Orphaned .info.json without video -> allowed
+        # 4) Duplicate within same batch -> second skipped
+        added, dups = q.add_checked([
+            {'url': 'https://jable.tv/videos/ssis-001/'},
+            {'url': 'https://123av.com/en/v/ssis-001'},
+            {'url': 'https://jable.tv/videos/orphan-999/'},
+            {'url': 'https://jable.tv/videos/orphan-999/'},
+        ])
+        assert len(added) == 1
+        assert added[0]['url'] == 'https://jable.tv/videos/orphan-999/'
+        assert len(dups) == 3
+
+        # Adding orphan-999 again while it's pending in queue -> skipped
+        added2, dups2 = q.add_checked([{'url': 'https://jable.tv/videos/orphan-999/'}])
+        assert added2 == []
+        assert len(dups2) == 1
+        assert 'Already in queue' in dups2[0]['reason']
+    finally:
+        q.close()
