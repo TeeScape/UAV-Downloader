@@ -6,9 +6,21 @@ from pathlib import Path
 import shutil
 import subprocess
 import threading
+import time
 
 _cpu_lock = threading.Lock()
 _prev_cpu: tuple[int, int] | None = None
+_disk_alert_lock = threading.Lock()
+_last_disk_alert_at: float = 0.0
+_DISK_ALERT_COOLDOWN_S = 6 * 3600
+
+_TEMP_DIR_PREFIXES = ('.enhance_', '.uav_tmp_')
+_TEMP_FILE_PREFIXES = ('.conv_', '.uav_burn_')
+_TEMP_FILE_SUFFIXES = ('.part', '.ytdl', '.tmp')
+
+
+def _is_temp_dir(name: str) -> bool:
+    return name.startswith(_TEMP_DIR_PREFIXES) or (name.startswith('.') and '.dm_ckpt_' in name)
 
 
 def _read_linux_cpu_pct() -> float | None:
@@ -103,6 +115,22 @@ def system_metrics(download_root: Path) -> dict:
     except OSError:
         disk_free = disk_total = 0
 
+    disk_used_pct = round(((disk_total - disk_free) / disk_total) * 100.0, 1) if disk_total > 0 else 0.0
+    try:
+        warn_gb = float(os.environ.get('UAV_DISK_WARN_GB', '15') or 15)
+    except ValueError:
+        warn_gb = 15.0
+    try:
+        warn_pct = float(os.environ.get('UAV_DISK_WARN_PCT', '85') or 85)
+    except ValueError:
+        warn_pct = 85.0
+    disk_warning = bool(
+        disk_total > 0 and (
+            disk_free < warn_gb * (1024 ** 3)
+            or disk_used_pct >= warn_pct
+        )
+    )
+
     return {
         'cpu_pct': cpu_pct,
         'load1': load1,
@@ -112,4 +140,140 @@ def system_metrics(download_root: Path) -> dict:
         'mem_pct': mem_pct,
         'disk_free': disk_free,
         'disk_total': disk_total,
+        'disk_used_pct': disk_used_pct,
+        'disk_warning': disk_warning,
+    }
+
+
+def check_disk_alert(metrics: dict, notifier) -> bool:
+    """Send a cooldown-guarded webhook alert when disk space is critically low."""
+    global _last_disk_alert_at
+    if not metrics.get('disk_warning'):
+        with _disk_alert_lock:
+            _last_disk_alert_at = 0.0
+        return False
+    if notifier is None:
+        return False
+    now = time.monotonic()
+    with _disk_alert_lock:
+        if _last_disk_alert_at and (now - _last_disk_alert_at) < _DISK_ALERT_COOLDOWN_S:
+            return False
+        _last_disk_alert_at = now
+    free_gb = round(float(metrics.get('disk_free') or 0) / (1024 ** 3), 1)
+    used_pct = metrics.get('disk_used_pct', 0.0)
+    notifier.notify(
+        'disk_warning',
+        'Low Disk Space Warning',
+        f'Free disk space is {free_gb} GB ({used_pct}% used). Run Temp Cleanup or free space.',
+    )
+    return True
+
+
+def _dir_size_bytes(path: Path) -> int:
+    total = 0
+    try:
+        for dirpath, _dirnames, filenames in os.walk(path, followlinks=False):
+            for fn in filenames:
+                fp = Path(dirpath) / fn
+                try:
+                    if not fp.is_symlink():
+                        total += fp.stat().st_size
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total
+
+
+def scan_temp_artifacts(download_root: Path) -> dict:
+    """Find orphaned de-mosaic checkpoints, enhance/convert temp files, and .part files."""
+    root = Path(download_root).resolve()
+    items: list[dict] = []
+    total_bytes = 0
+    if not root.is_dir():
+        return {'count': 0, 'total_bytes': 0, 'items': []}
+
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        cur = Path(dirpath)
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            dp = cur / d
+            if dp.is_symlink():
+                continue
+            if _is_temp_dir(d):
+                sz = _dir_size_bytes(dp)
+                total_bytes += sz
+                items.append({
+                    'path': dp.relative_to(root).as_posix(),
+                    'kind': 'dir',
+                    'size_bytes': sz,
+                })
+            else:
+                kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+
+        for fn in sorted(filenames):
+            fp = cur / fn
+            if fp.is_symlink():
+                continue
+            if fn.startswith(_TEMP_FILE_PREFIXES) or fn.lower().endswith(_TEMP_FILE_SUFFIXES):
+                try:
+                    sz = fp.stat().st_size
+                except OSError:
+                    sz = 0
+                total_bytes += sz
+                items.append({
+                    'path': fp.relative_to(root).as_posix(),
+                    'kind': 'file',
+                    'size_bytes': sz,
+                })
+
+    return {
+        'count': len(items),
+        'total_bytes': total_bytes,
+        'items': items,
+    }
+
+
+def cleanup_temp_artifacts(download_root: Path, *, dry_run: bool = False) -> dict:
+    """Scan and optionally delete orphaned temporary directories and files inside ``download_root``."""
+    root = Path(download_root).resolve()
+    scan = scan_temp_artifacts(root)
+    if dry_run:
+        return {
+            'dry_run': True,
+            'removed_count': 0,
+            'freed_bytes': 0,
+            **scan,
+        }
+
+    removed = 0
+    freed = 0
+    errors: list[str] = []
+    for item in scan['items']:
+        target = (root / item['path']).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            continue
+        try:
+            if item['kind'] == 'dir' and target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+                removed += 1
+                freed += int(item['size_bytes'])
+            elif item['kind'] == 'file' and target.is_file() and not target.is_symlink():
+                target.unlink()
+                removed += 1
+                freed += int(item['size_bytes'])
+        except OSError as exc:
+            errors.append(f"{item['path']}: {exc}")
+
+    after = scan_temp_artifacts(root)
+    return {
+        'dry_run': False,
+        'removed_count': removed,
+        'freed_bytes': freed,
+        'remaining_count': after['count'],
+        'remaining_bytes': after['total_bytes'],
+        'errors': errors,
     }

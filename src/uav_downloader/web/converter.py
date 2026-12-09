@@ -62,6 +62,22 @@ CONVERT_PRESETS: dict[str, dict[str, Any]] = {
         'ext': '.mp4',
         'mode': 'remux',
     },
+    'mux_softsub': {
+        'label': 'Mux Softsub into MP4 (fast copy)',
+        'ext': '.mp4',
+        'mode': 'mux_softsub',
+        'crf': 20,
+        'preset': 'medium',
+        'audio_bitrate': '192k',
+    },
+    'burn_hardsub': {
+        'label': 'Burn Hardsub into MP4 (H.264)',
+        'ext': '.mp4',
+        'mode': 'burn_hardsub',
+        'crf': 20,
+        'preset': 'medium',
+        'audio_bitrate': '192k',
+    },
 }
 
 _COPY_COMPAT_VCODECS = frozenset({'h264'})
@@ -225,11 +241,59 @@ def probe_streams(path: Path) -> dict[str, Any]:
     return result
 
 
+_LANG_MAP: dict[str, tuple[str, str]] = {
+    'th': ('tha', 'Thai'),
+    'ja': ('jpn', 'Japanese'),
+    'jp': ('jpn', 'Japanese'),
+    'en': ('eng', 'English'),
+    'zh': ('zho', 'Chinese'),
+}
+
+
+def _subtitle_lang_meta(sub_path: Path) -> tuple[str, str]:
+    parts = sub_path.stem.rsplit('.', 1)
+    if len(parts) == 2:
+        code = parts[1].strip().lower()
+        if code in _LANG_MAP:
+            return _LANG_MAP[code]
+    return ('und', 'Subtitle')
+
+
+def _pick_subtitle_for_video(video: Path, sub_path: Path | None = None) -> Path:
+    if sub_path is not None:
+        if not sub_path.is_file() or sub_path.suffix.lower() not in SUBTITLE_EXTENSIONS:
+            raise ValueError('Subtitle file not found')
+        return sub_path
+    for lang in ('th', 'ja', 'en', 'zh'):
+        cand = video.with_name(f'{video.stem}.{lang}.srt')
+        if cand.is_file():
+            return cand
+    for entry in sorted(video.parent.iterdir()):
+        if entry.is_file() and entry.suffix.lower() in SUBTITLE_EXTENSIONS and entry.name.startswith(video.stem + '.'):
+            return entry
+    raise ValueError('No .srt subtitle found for this video')
+
+
+def _escape_ffmpeg_filter_path(path: Path) -> str:
+    s = path.as_posix()
+    return (
+        s.replace('\\', '\\\\')
+        .replace(':', '\\:')
+        .replace("'", "\\'")
+        .replace('[', '\\[')
+        .replace(']', '\\]')
+        .replace(',', '\\,')
+    )
+
+
 def build_convert_argv(
     src: Path,
     dst: Path,
     preset: str,
     stream_info: dict[str, Any] | None = None,
+    *,
+    sub_path: Path | None = None,
+    font_size: int = 22,
 ) -> tuple[list[str], str]:
     """Build ffmpeg argv and return ``(argv, strategy_label)``."""
     if preset not in CONVERT_PRESETS:
@@ -238,6 +302,69 @@ def build_convert_argv(
     mode = spec['mode']
     info = stream_info or {}
     ffmpeg = shutil.which('ffmpeg') or 'ffmpeg'
+
+    if mode in {'mux_softsub', 'burn_hardsub'}:
+        if sub_path is None:
+            raise ValueError('Subtitle path is required for muxing')
+        v_copy = (
+            info.get('vcodec') in _COPY_COMPAT_VCODECS
+            and info.get('pix_fmt') in _COPY_COMPAT_PIX_FMTS
+        )
+        a_copy = (not info.get('has_audio')) or (info.get('acodec') in _COPY_COMPAT_ACODECS)
+        if mode == 'mux_softsub':
+            lang3, title = _subtitle_lang_meta(sub_path)
+            argv = [
+                ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
+                '-progress', 'pipe:1', '-nostats',
+                '-i', str(src),
+                '-i', str(sub_path),
+                '-map', '0:v:0',
+                '-map', '0:a:0?',
+                '-map', '1:0',
+            ]
+            if v_copy:
+                argv += ['-c:v', 'copy']
+            else:
+                argv += ['-c:v', 'libx264', '-crf', str(spec['crf']), '-preset', str(spec['preset']), '-pix_fmt', 'yuv420p']
+            if info.get('has_audio', True):
+                if a_copy:
+                    argv += ['-c:a', 'copy']
+                else:
+                    argv += ['-c:a', 'aac', '-b:a', str(spec['audio_bitrate'])]
+            argv += [
+                '-c:s', 'mov_text',
+                '-metadata:s:s:0', f'language={lang3}',
+                '-metadata:s:s:0', f'title={title}',
+                '-disposition:s:0', 'default',
+                '-movflags', '+faststart',
+                str(dst),
+            ]
+            return argv, 'mux_softsub_copy' if (v_copy and a_copy) else 'mux_softsub_transcode'
+
+        clamped_size = max(14, min(44, int(font_size or 22)))
+        sub_escaped = _escape_ffmpeg_filter_path(sub_path)
+        style = f'FontSize={clamped_size},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Shadow=1'
+        vf = f"subtitles='{sub_escaped}':force_style='{style}'"
+        argv = [
+            ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
+            '-progress', 'pipe:1', '-nostats',
+            '-i', str(src),
+            '-map', '0:v:0',
+            '-map', '0:a:0?',
+            '-vf', vf,
+            '-c:v', 'libx264',
+            '-crf', str(spec['crf']),
+            '-preset', str(spec['preset']),
+            '-pix_fmt', 'yuv420p',
+        ]
+        if info.get('has_audio', True):
+            if a_copy:
+                argv += ['-c:a', 'copy']
+            else:
+                argv += ['-c:a', 'aac', '-b:a', str(spec['audio_bitrate'])]
+        argv += ['-movflags', '+faststart', str(dst)]
+        return argv, 'burn_hardsub'
+
     argv = [
         ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
         '-progress', 'pipe:1', '-nostats',
@@ -723,6 +850,8 @@ class ConvertRunner:
         export_dest: str = 'none',
         export_folder: str = '',
         delete_after_export: bool = False,
+        sub_path: str = '',
+        font_size: int = 22,
     ) -> dict[str, Any]:
         if preset not in CONVERT_PRESETS:
             raise ValueError(f'Unsupported convert preset: {preset}')
@@ -741,6 +870,11 @@ class ConvertRunner:
             raise ValueError('Only video files can be converted')
         rel_norm = video.relative_to(self.root).as_posix()
 
+        resolved_sub: Path | None = None
+        if preset in {'mux_softsub', 'burn_hardsub'}:
+            explicit_sub = resolve_safe_path(self.root, sub_path, must_exist=True) if sub_path else None
+            resolved_sub = _pick_subtitle_for_video(video, explicit_sub)
+
         item = {
             'video': video,
             'rel_path': rel_norm,
@@ -751,6 +885,8 @@ class ConvertRunner:
             'export_dest': export_dest,
             'export_folder': str(export_folder or '').strip(),
             'delete_after_export': bool(delete_after_export),
+            'sub_path': resolved_sub,
+            'font_size': max(14, min(44, int(font_size or 22))),
         }
         with self._lock:
             if self._state.get('status') == 'running':
@@ -800,21 +936,44 @@ class ConvertRunner:
         preset: str = item['preset']
         spec = CONVERT_PRESETS[preset]
         ext = str(spec['ext'])
-        target_name = video.stem + ext
-        out_path = video.parent / target_name
-        if out_path == video or out_path.exists():
-            out_path = video.parent / f'{video.stem}.converted{ext}'
+        if preset == 'mux_softsub':
+            suffix_tag = '.softsub'
+        elif preset == 'burn_hardsub':
+            suffix_tag = '.hardsub'
+        else:
+            suffix_tag = '.converted'
+        if preset in {'mux_softsub', 'burn_hardsub'}:
+            out_path = video.parent / f'{video.stem}{suffix_tag}{ext}'
             if out_path.exists():
-                out_path = video.parent / f'{video.stem}.converted_{int(time.time())}{ext}'
+                out_path = video.parent / f'{video.stem}{suffix_tag}_{int(time.time())}{ext}'
+        else:
+            target_name = video.stem + ext
+            out_path = video.parent / target_name
+            if out_path == video or out_path.exists():
+                out_path = video.parent / f'{video.stem}.converted{ext}'
+                if out_path.exists():
+                    out_path = video.parent / f'{video.stem}.converted_{int(time.time())}{ext}'
 
         fd, tmp_name = tempfile.mkstemp(prefix='.conv_', suffix=ext, dir=str(video.parent))
         os.close(fd)
         tmp_path = Path(tmp_name)
+        tmp_sub_path: Path | None = None
         err_file = tempfile.TemporaryFile(mode='w+b')
         try:
             info = probe_streams(video)
             duration_us = max(0.0, float(info.get('duration_s') or 0.0) * 1_000_000.0)
-            argv, strategy = build_convert_argv(video, tmp_path, preset, info)
+            sub_for_argv: Path | None = item.get('sub_path')
+            if preset == 'burn_hardsub' and sub_for_argv is not None:
+                sfd, sname = tempfile.mkstemp(prefix='uav_burn_', suffix='.srt')
+                os.close(sfd)
+                tmp_sub_path = Path(sname)
+                shutil.copyfile(sub_for_argv, tmp_sub_path)
+                sub_for_argv = tmp_sub_path
+            argv, strategy = build_convert_argv(
+                video, tmp_path, preset, info,
+                sub_path=sub_for_argv,
+                font_size=int(item.get('font_size') or 22),
+            )
             with self._lock:
                 self._state['stage'] = strategy
                 self._state['percent'] = 1
@@ -928,6 +1087,11 @@ class ConvertRunner:
                     detail='Cancelled by user' if cancelled else str(exc)[:200],
                 )
         finally:
+            if tmp_sub_path is not None and tmp_sub_path.exists():
+                try:
+                    tmp_sub_path.unlink()
+                except OSError:
+                    pass
             if tmp_path.exists():
                 try:
                     tmp_path.unlink()

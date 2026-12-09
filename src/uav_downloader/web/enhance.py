@@ -472,22 +472,25 @@ def build_watermark_remove_argv(
     clean_mode = str(mode or 'delogo').strip().lower()
     if clean_mode not in DELOGO_MODES:
         raise ValueError('Unsupported watermark removal mode')
-    rects = _boxes_to_pixels(boxes, width, height)
+    vw = max(16, int(width))
+    vh = max(16, int(height))
+    norm_vf = f'scale={vw}:{vh}:force_original_aspect_ratio=decrease,pad={vw}:{vh}:(ow-iw)/2:(oh-ih)/2,setsar=1'
+    rects = _boxes_to_pixels(boxes, vw, vh)
     argv = [
         ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
         '-progress', 'pipe:1', '-nostats',
         '-i', str(input_path),
     ]
     if clean_mode == 'delogo':
-        vf = ','.join(f'delogo=x={x}:y={y}:w={w}:h={h}:show=0' for x, y, w, h in rects)
+        vf = norm_vf + ',' + ','.join(f'delogo=x={x}:y={y}:w={w}:h={h}:show=0' for x, y, w, h in rects)
         argv += ['-vf', vf, '-map', '0:v:0', '-map', '0:a?']
     elif clean_mode == 'solid':
-        vf = ','.join(f'drawbox=x={x}:y={y}:w={w}:h={h}:color=black@0.95:t=fill' for x, y, w, h in rects)
+        vf = norm_vf + ',' + ','.join(f'drawbox=x={x}:y={y}:w={w}:h={h}:color=black@0.95:t=fill' for x, y, w, h in rects)
         argv += ['-vf', vf, '-map', '0:v:0', '-map', '0:a?']
     else:
         # Soft gaussian blur per selected zone via filter_complex
-        fc_parts: list[str] = []
-        cur = '0:v'
+        fc_parts: list[str] = [f'[0:v]{norm_vf}[normv]']
+        cur = 'normv'
         for idx, (x, y, w, h) in enumerate(rects):
             b_lbl = f'base{idx}'
             s_lbl = f'src{idx}'

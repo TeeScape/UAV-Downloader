@@ -27,6 +27,7 @@ from .library import (
     save_subtitle_file,
     scan_library,
     srt_to_vtt,
+    transform_subtitle_file,
 )
 from . import converter as converter_mod
 from . import enhance as enhance_mod
@@ -322,6 +323,7 @@ def make_server(host, port, token, queue, allowed_hosts=None):
                                 'preview': [],
                             })
                     sys_data['active_tasks'] = active
+                    metrics_mod.check_disk_alert(sys_data, notifier)
                     self._send(200, sys_data)
             elif self.path == '/api/notify/config':
                 if self._auth():
@@ -581,6 +583,34 @@ def make_server(host, port, token, queue, allowed_hosts=None):
                         raise ValueError('Expected path and content')
                     self._send(200, save_subtitle_file(queue.root, data['path'], data['content']))
                     return
+                elif self.path == '/api/library/subtitle/transform':
+                    allowed_tf_keys = {'path', 'action', 'offset_ms', 'find', 'replace', 'case_sensitive', 'save'}
+                    if (
+                        not set(data) <= allowed_tf_keys
+                        or 'path' not in data
+                        or 'action' not in data
+                        or not isinstance(data['path'], str)
+                        or not isinstance(data['action'], str)
+                    ):
+                        raise ValueError('Expected path and action')
+                    raw_offset = data.get('offset_ms', 0)
+                    if isinstance(raw_offset, bool) or not isinstance(raw_offset, int):
+                        raise ValueError('offset_ms must be an integer')
+                    find_val = data.get('find', '')
+                    replace_val = data.get('replace', '')
+                    if not isinstance(find_val, str) or not isinstance(replace_val, str):
+                        raise ValueError('find and replace must be strings')
+                    self._send(200, transform_subtitle_file(
+                        queue.root,
+                        data['path'],
+                        data['action'],
+                        offset_ms=raw_offset,
+                        find=find_val,
+                        replace=replace_val,
+                        case_sensitive=bool(data.get('case_sensitive', False)),
+                        save=bool(data.get('save', True)),
+                    ))
+                    return
                 elif self.path == '/api/library/subtitle/generate':
                     allowed_sub_keys = {'path', 'mode', 'asr_engine', 'translator'}
                     if (
@@ -678,12 +708,18 @@ def make_server(host, port, token, queue, allowed_hosts=None):
                     allowed_keys = {
                         'path', 'preset', 'delete_source',
                         'then_enhance', 'then_subtitle', 'export_dest', 'export_folder',
-                        'delete_after_export',
+                        'delete_after_export', 'sub_path', 'font_size',
                     }
                     if not set(data) <= allowed_keys or 'path' not in data:
                         raise ValueError('Expected path and optional convert settings')
                     if not isinstance(data['path'], str):
                         raise ValueError('Invalid path')
+                    sub_path_val = data.get('sub_path', '')
+                    if not isinstance(sub_path_val, str):
+                        raise ValueError('Invalid sub_path')
+                    font_size_val = data.get('font_size', 22)
+                    if isinstance(font_size_val, bool) or not isinstance(font_size_val, int):
+                        raise ValueError('Invalid font_size')
                     task = convert_runner.enqueue(
                         data['path'],
                         str(data.get('preset') or 'mp4_smart'),
@@ -693,6 +729,8 @@ def make_server(host, port, token, queue, allowed_hosts=None):
                         export_dest=str(data.get('export_dest') or 'none'),
                         export_folder=str(data.get('export_folder') or ''),
                         delete_after_export=bool(data.get('delete_after_export', False)),
+                        sub_path=sub_path_val,
+                        font_size=font_size_val,
                     )
                     self._send(202, {'convert_task': task})
                     return
@@ -767,6 +805,31 @@ def make_server(host, port, token, queue, allowed_hosts=None):
                         raise ValueError('Expected an empty object')
                     removed = history_log.clear()
                     self._send(200, {'cleared': removed, 'entries': [], 'total': 0})
+                    return
+                elif self.path == '/api/system/cleanup':
+                    if not set(data) <= {'dry_run'}:
+                        raise ValueError('Expected optional dry_run')
+                    dry_run = bool(data.get('dry_run', False))
+                    if not dry_run:
+                        q_snap = queue.snapshot()
+                        has_active_dl = any(
+                            j.get('status') in {'pending', 'running', 'cancelling'}
+                            for j in (q_snap.get('jobs') or [])
+                        )
+                        has_active_runner = any(
+                            r.snapshot().get('status') == 'running'
+                            for r in (subtitle_runner, enhance_runner, convert_runner, export_runner, pikpak_runner)
+                        )
+                        if has_active_dl or has_active_runner:
+                            raise ValueError('Cannot clean temp files while a job is running')
+                    res = metrics_mod.cleanup_temp_artifacts(queue.root, dry_run=dry_run)
+                    if not dry_run and res.get('removed_count', 0) > 0:
+                        history_log.record(
+                            'cleanup', 'completed', f"{res['removed_count']} temp items",
+                            detail=f"freed {round(res['freed_bytes'] / (1024 * 1024), 1)} MB",
+                            size=int(res['freed_bytes']),
+                        )
+                    self._send(200, res)
                     return
                 elif self.path == '/api/files/ls':
                     if not set(data) <= {'path', 'show_hidden'}:

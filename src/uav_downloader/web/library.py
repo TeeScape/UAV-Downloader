@@ -236,6 +236,117 @@ def save_subtitle_file(root: Path, rel_path: str, content: str) -> dict:
     }
 
 
+_SRT_TIMING_LINE_RE = re.compile(
+    r'^(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})(.*)$'
+)
+
+
+def _hms_to_ms(h: str, m: str, s: str, ms: str) -> int:
+    return ((int(h) * 3600) + (int(m) * 60) + int(s)) * 1000 + int(ms)
+
+
+def _ms_to_hms(total_ms: int) -> str:
+    clamped = max(0, int(total_ms))
+    hours, rem = divmod(clamped, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    seconds, millis = divmod(rem, 1_000)
+    return f'{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}'
+
+
+def shift_srt_timestamps(content: str, offset_ms: int) -> dict:
+    """Shift all SRT cue timestamps by ``offset_ms`` milliseconds (clamped >= 0)."""
+    if isinstance(offset_ms, bool) or not isinstance(offset_ms, int):
+        raise ValueError('offset_ms must be an integer')
+    if abs(offset_ms) > 3_600_000:
+        raise ValueError('offset_ms must be within +/- 3,600,000 ms (1 hour)')
+    cues_shifted = 0
+    out_lines: list[str] = []
+    for line in content.splitlines(keepends=False):
+        m = _SRT_TIMING_LINE_RE.match(line.strip())
+        if m:
+            start_ms = _hms_to_ms(m.group(1), m.group(2), m.group(3), m.group(4))
+            end_ms = _hms_to_ms(m.group(5), m.group(6), m.group(7), m.group(8))
+            tail = m.group(9) or ''
+            new_start = max(0, start_ms + offset_ms)
+            new_end = max(new_start, end_ms + offset_ms)
+            out_lines.append(f'{_ms_to_hms(new_start)} --> {_ms_to_hms(new_end)}{tail}')
+            cues_shifted += 1
+        else:
+            out_lines.append(line)
+    ending = '\n' if content.endswith('\n') else ''
+    return {
+        'content': '\n'.join(out_lines) + ending,
+        'cues_shifted': cues_shifted,
+        'offset_ms': offset_ms,
+    }
+
+
+def replace_srt_text(
+    content: str,
+    find: str,
+    replace: str,
+    *,
+    case_sensitive: bool = False,
+) -> dict:
+    """Find & replace text across SRT cue dialogue lines only (preserving indices & timestamps)."""
+    if not isinstance(find, str) or not find:
+        raise ValueError('Find text must not be empty')
+    if not isinstance(replace, str):
+        raise ValueError('Replace text must be a string')
+    flags = 0 if case_sensitive else re.IGNORECASE
+    pattern = re.compile(re.escape(find), flags)
+    replacements = 0
+    cues_changed = 0
+    out_lines: list[str] = []
+    for line in content.splitlines(keepends=False):
+        stripped = line.strip()
+        if stripped.isdigit() or _SRT_TIMING_LINE_RE.match(stripped) or not stripped:
+            out_lines.append(line)
+            continue
+        new_line, count = pattern.subn(lambda _m: replace, line)
+        if count:
+            replacements += count
+            cues_changed += 1
+        out_lines.append(new_line)
+    ending = '\n' if content.endswith('\n') else ''
+    return {
+        'content': '\n'.join(out_lines) + ending,
+        'replacements': replacements,
+        'cues_changed': cues_changed,
+    }
+
+
+def transform_subtitle_file(
+    root: Path,
+    rel_path: str,
+    action: str,
+    *,
+    offset_ms: int = 0,
+    find: str = '',
+    replace: str = '',
+    case_sensitive: bool = False,
+    save: bool = True,
+) -> dict:
+    """Apply ``shift`` or ``replace`` to a subtitle file and optionally save atomically."""
+    info = read_subtitle_file(root, rel_path)
+    if action == 'shift':
+        res = shift_srt_timestamps(info['content'], offset_ms)
+    elif action == 'replace':
+        res = replace_srt_text(info['content'], find, replace, case_sensitive=case_sensitive)
+    else:
+        raise ValueError(f'Unsupported subtitle transform action: {action}')
+    saved_size = info['size']
+    if save:
+        saved = save_subtitle_file(root, info['path'], res['content'])
+        saved_size = saved['size']
+    return {
+        'path': info['path'],
+        'size': saved_size,
+        'saved': bool(save),
+        **res,
+    }
+
+
 def move_video_bundle(
     root: Path,
     rel_path: str,

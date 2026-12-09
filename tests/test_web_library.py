@@ -422,3 +422,52 @@ def test_translator_settings_openai_and_groq_routing(lib_web, monkeypatch):
     assert seen[1] == ("groq", "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1")
 
     subtitle_engine.configure_groq(api_key="", model="whisper-large-v3-turbo")
+
+
+def test_subtitle_transform_shift_and_replace(lib_web):
+    base, dl = lib_web
+    auth = {"Authorization": "Bearer " + TOKEN}
+    sub_dir = dl / "Actress"
+    sub_dir.mkdir(parents=True, exist_ok=True)
+    sub_file = sub_dir / "TEST-01.th.srt"
+    sub_file.write_text(
+        "1\n00:00:01,000 --> 00:00:03,000\nสวัสดี ยูอา\n\n"
+        "2\n00:00:05,500 --> 00:00:07,000\nขอบคุณ ยูอา 1\n",
+        encoding="utf-8",
+    )
+
+    # Shift +500ms
+    st, _, raw = _req(base, "/api/library/subtitle/transform", {
+        "path": "Actress/TEST-01.th.srt",
+        "action": "shift",
+        "offset_ms": 500,
+    }, **auth)
+    assert st == 200
+    res = json.loads(raw)
+    assert res["cues_shifted"] == 2
+    assert "00:00:01,500 --> 00:00:03,500" in res["content"]
+    assert "00:00:06,000 --> 00:00:07,500" in res["content"]
+
+    # Negative shift clamps to 00:00:00,000 instead of negative
+    st, _, raw = _req(base, "/api/library/subtitle/transform", {
+        "path": "Actress/TEST-01.th.srt",
+        "action": "shift",
+        "offset_ms": -2000,
+    }, **auth)
+    assert st == 200
+    res = json.loads(raw)
+    assert "00:00:00,000 --> 00:00:01,500" in res["content"]
+
+    # Find & Replace only touches dialogue lines, never cue indices or timestamps
+    st, _, raw = _req(base, "/api/library/subtitle/transform", {
+        "path": "Actress/TEST-01.th.srt",
+        "action": "replace",
+        "find": "1",
+        "replace": "หนึ่ง",
+    }, **auth)
+    assert st == 200
+    res = json.loads(raw)
+    assert res["replacements"] == 1
+    assert res["cues_changed"] == 1
+    assert "ขอบคุณ ยูอา หนึ่ง" in res["content"]
+    assert res["content"].startswith("1\n00:00:00,000")

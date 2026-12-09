@@ -59,6 +59,10 @@ HTML = '''<!doctype html>
 <div class="actions"><button id="nt-save" class="primary" type="button">Save Alerts</button><button id="nt-test" type="button">Send Test</button><span id="nt-status" class="meta"></span></div>
 </div>
 </div>
+<div class="cleanup-bar">
+<div><strong>Storage &amp; Temp Cleanup</strong> <span id="cleanup-status" class="meta">Scan for orphaned de-mosaic checkpoints and .part files.</span></div>
+<div class="actions"><button id="cleanup-scan" type="button">Scan Temp Files</button><button id="cleanup-run" class="danger" type="button">Clean Temp Files</button></div>
+</div>
 </section>
 <section id="auth"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4"/></svg><span>Connect to your queue</span></h2>
 <p>Enter your access token. It stays saved in this browser for 365 days (1 year); click Disconnect anytime to clear it.</p>
@@ -123,6 +127,10 @@ HTML = '''<!doctype html>
 </div>
 <div id="lib-editor" class="sub-editor" hidden>
 <div class="section-head"><h3 id="lib-editor-title">Subtitle Editor</h3><div class="actions"><button id="lib-sub-save" class="primary" type="button">Save .srt</button><button id="lib-sub-download" type="button">Download .srt</button><button id="lib-sub-delete" class="danger" type="button">Delete .srt</button><button id="lib-sub-close" type="button">Close</button></div></div>
+<div class="sub-tools">
+<div class="sub-tool-group"><span class="meta">Shift:</span><button id="lib-sub-shift-m500" type="button">-0.5s</button><button id="lib-sub-shift-p500" type="button">+0.5s</button><input id="lib-sub-shift-ms" class="sub-ms-input" type="number" step="100" placeholder="ms"><button id="lib-sub-shift-apply" type="button">Apply</button></div>
+<div class="sub-tool-group"><input id="lib-sub-find" class="sub-find-input" type="text" placeholder="Find text…"><input id="lib-sub-replace" class="sub-find-input" type="text" placeholder="Replace with…"><button id="lib-sub-replace-apply" type="button">Replace All</button></div>
+</div>
 <textarea id="lib-sub-text" rows="14" spellcheck="false"></textarea>
 </div>
 <div id="lib-batch" class="batch-bar" hidden>
@@ -215,7 +223,7 @@ HTML = '''<!doctype html>
 <p id="hist-stats" class="meta">Loading history…</p>
 <div class="hist-filters">
 <input id="hist-search" type="search" placeholder="Search filename, URL, or detail…">
-<select id="hist-kind"><option value="">All types</option><option value="download">Web Download</option><option value="pikpak">PikPak Pull</option><option value="upload">Browser Upload</option><option value="convert">Convert MP4</option><option value="subtitle">AI Subtitle</option><option value="enhance">AI Enhance</option><option value="export">Cloud Export</option></select>
+<select id="hist-kind"><option value="">All types</option><option value="download">Web Download</option><option value="pikpak">PikPak Pull</option><option value="upload">Browser Upload</option><option value="convert">Convert MP4</option><option value="subtitle">AI Subtitle</option><option value="enhance">AI Enhance</option><option value="export">Cloud Export</option><option value="cleanup">Temp Cleanup</option></select>
 <select id="hist-status"><option value="">All statuses</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select>
 </div>
 <div id="hist-list"></div>
@@ -455,6 +463,14 @@ button:focus-visible,summary:focus-visible{outline:none;box-shadow:0 0 0 3px var
 .g-fill{height:100%;width:0%;background:var(--blue);border-radius:999px;transition:width .35s ease,background .35s ease}
 .g-fill.warn{background:#ff8a1f}.g-fill.hot{background:#f0473c}
 .g-disk{color:var(--label-2);font-size:11px;font-family:var(--font-mono);white-space:nowrap;border-left:1px solid var(--sep);padding-left:10px}
+.g-disk.warn{color:var(--red-text);font-weight:700}
+.cleanup-bar{margin-top:12px;padding:12px 14px;background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.sub-tools{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 0 4px;padding:8px 10px;background:var(--bg-primary);border:1px solid var(--border);border-radius:8px}
+.sub-tool-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sub-tool-group input,.sub-tool-group button{margin:0;min-height:30px;padding:4px 8px;font-size:12px}
+input.sub-ms-input{width:84px}
+input.sub-find-input{width:140px}
+.sub-mux-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:8px;border-top:1px dashed var(--sep)}
 @media(max-width:860px){.upload-grid,.pp-steps,.tool-grid{grid-template-columns:1fr}.pp-row{flex-direction:column;align-items:flex-start}.header-right{width:100%;justify-content:space-between}}
 [hidden]{display:none!important}
 @media(min-width:960px){#workspace{max-width:100%}}
@@ -463,7 +479,7 @@ button:focus-visible,summary:focus-visible{outline:none;box-shadow:0 0 0 3px var
 
 JS = r'''"use strict";
 let token = "", timer = null, libTimer = null, ppTimer = null, sysTimer = null, activeTab = "downloads", busy = false;
-let lastView = null, session = 0, readSeq = 0, libData = null, editingSubPath = "", histData = [], wmDragging = false;
+let lastView = null, session = 0, readSeq = 0, libData = null, editingSubPath = "", subEditorDirty = false, histData = [], wmDragging = false;
 let fmPath = "", fmData = null, fmEditingPath = "";
 let ppPath = [{id:"", name:"PikPak"}], ppItems = [], ppNext = "", ppTask = {status:"idle"}, ppConvTask = {status:"idle"}, ppExpTask = {status:"idle"};
 const libSelected = new Set(), ppSelected = new Set(), fmSelected = new Set(), openStudios = new Set(), studioTabs = new Map(), wmState = new Map();
@@ -923,7 +939,9 @@ function renderLibrary() {
       ["mp4_h264","MP4 H.264 (CRF 20)"],
       ["mp4_h264_1080p","MP4 H.264 1080p"],
       ["mp4_hevc","MP4 HEVC (smaller)"],
-      ["mp4_remux","MP4 Remux Copy (fastest)"]
+      ["mp4_remux","MP4 Remux Copy (fastest)"],
+      ["mux_softsub","Mux Softsub into MP4 (fast copy)"],
+      ["burn_hardsub","Burn Hardsub into MP4 (H.264)"]
     ]) {
       const opt = node("option", txt); opt.value = val; convSel.append(opt);
     }
@@ -1070,6 +1088,35 @@ function renderLibrary() {
       subLangWrap.append(node("span", "Language:", "meta"), subSel);
       subFoot.append(subLangWrap, genBtn);
       paneSub.append(recipeGrid, subAdv, subFoot);
+      if (v.subtitles && v.subtitles.length) {
+        const muxBar = node("div", undefined, "sub-mux-bar");
+        const muxLeft = node("div", undefined, "actions");
+        const muxSubSel = node("select");
+        for (const s of v.subtitles) {
+          const opt = node("option", (s.lang || "srt").toUpperCase() + " — " + s.name);
+          opt.value = s.path;
+          muxSubSel.append(opt);
+        }
+        const muxModeSel = node("select");
+        for (const [mv, ml] of [
+          ["mux_softsub", "Softsub (fast copy, toggleable)"],
+          ["burn_hardsub", "Hardsub (burn into video)"]
+        ]) {
+          const opt = node("option", ml); opt.value = mv; muxModeSel.append(opt);
+        }
+        muxLeft.append(node("span", "Mux MP4:", "meta"), muxSubSel, muxModeSel);
+        const muxBtn = node("button", ctask.status === "running" ? "Queue Mux" : "Mux into MP4");
+        muxBtn.type = "button";
+        muxBtn.onclick = async () => {
+          try {
+            notice("");
+            await api("/api/library/convert", {path: v.path, preset: muxModeSel.value, sub_path: muxSubSel.value, delete_source: false});
+            await refreshLibrary();
+          } catch (e) { notice(e.message); }
+        };
+        muxBar.append(muxLeft, muxBtn);
+        paneSub.append(muxBar);
+      }
 
       // Tab 2: De-mosaic & Upscale (Simple 2-field + Collapsible Pro Options)
       const enhGrid = node("div", undefined, "studio-grid-2");
@@ -1383,13 +1430,14 @@ async function openSubtitleEditor(relPath, name) {
     notice("");
     const res = await api("/api/library/subtitle/read", {path: relPath});
     editingSubPath = res.path;
+    subEditorDirty = false;
     $("lib-editor-title").textContent = "Editing: " + name + " (" + res.path + ")";
     $("lib-sub-text").value = res.content;
     $("lib-editor").hidden = false;
     $("lib-editor").scrollIntoView({behavior:"smooth", block:"nearest"});
   } catch (e) { notice(e.message); }
 }
-function closeSubtitleEditor() { editingSubPath = ""; $("lib-editor").hidden = true; $("lib-sub-text").value = ""; }
+function closeSubtitleEditor() { editingSubPath = ""; subEditorDirty = false; $("lib-editor").hidden = true; $("lib-sub-text").value = ""; }
 async function refreshLibrary() {
   clearTimeout(libTimer);
   if (!token) return;
@@ -1423,7 +1471,9 @@ async function refreshSystem() {
     const totGb = (Number(s.mem_total || 0) / 1073741824).toFixed(1);
     $("g-ram-val").textContent = totGb > 0 ? usedGb + "/" + totGb + "G" : "--";
     setGaugeBar($("g-ram-fill"), s.mem_pct);
-    $("g-disk-val").textContent = fmtBytes(s.disk_free || 0) + " free";
+    $("g-disk-val").textContent = fmtBytes(s.disk_free || 0) + " free" + (s.disk_warning ? " ⚠" : "");
+    $("g-disk-val").className = "g-disk" + (s.disk_warning ? " warn" : "");
+    $("g-disk-val").title = s.disk_warning ? ("Low disk space (" + Number(s.disk_used_pct || 0).toFixed(1) + "% used)") : "Free disk space";
     $("sys-gauge").hidden = false;
     const gj = $("global-jobs");
     if (gj) {
@@ -1931,7 +1981,54 @@ $("lib-refresh").onclick=refreshLibrary;
 $("lib-search").oninput=renderLibrary;
 $("lib-folder").onchange=renderLibrary;
 $("lib-sub-close").onclick=closeSubtitleEditor;
-$("lib-sub-save").onclick=async()=>{ if(!editingSubPath)return; try{ notice(""); await api("/api/library/subtitle/save",{path:editingSubPath,content:$("lib-sub-text").value}); notice("Saved " + editingSubPath, true); await refreshLibrary(); }catch(e){notice(e.message);} };
+if ($("lib-sub-text")) $("lib-sub-text").oninput = () => { subEditorDirty = true; };
+$("lib-sub-save").onclick=async()=>{ if(!editingSubPath)return; try{ notice(""); await api("/api/library/subtitle/save",{path:editingSubPath,content:$("lib-sub-text").value}); subEditorDirty = false; notice("Saved " + editingSubPath, true); await refreshLibrary(); }catch(e){notice(e.message);} };
+async function runSubTransform(payload) {
+  if (!editingSubPath) return;
+  try {
+    notice("");
+    if (subEditorDirty) {
+      await api("/api/library/subtitle/save", {path: editingSubPath, content: $("lib-sub-text").value});
+      subEditorDirty = false;
+    }
+    const res = await api("/api/library/subtitle/transform", Object.assign({path: editingSubPath, save: true}, payload));
+    if (typeof res.content === "string") $("lib-sub-text").value = res.content;
+    if (payload.action === "shift") {
+      notice("Shifted " + (res.cues_shifted || 0) + " cues by " + res.offset_ms + " ms", true);
+    } else {
+      notice("Replaced " + (res.replacements || 0) + " occurrences in " + (res.cues_changed || 0) + " cues", true);
+    }
+    await refreshLibrary();
+  } catch (e) { notice(e.message); }
+}
+if ($("lib-sub-shift-m500")) $("lib-sub-shift-m500").onclick = () => runSubTransform({action: "shift", offset_ms: -500});
+if ($("lib-sub-shift-p500")) $("lib-sub-shift-p500").onclick = () => runSubTransform({action: "shift", offset_ms: 500});
+if ($("lib-sub-shift-apply")) $("lib-sub-shift-apply").onclick = () => {
+  const ms = parseInt($("lib-sub-shift-ms") ? $("lib-sub-shift-ms").value : "", 10);
+  if (!Number.isFinite(ms) || ms === 0) { notice("Enter non-zero offset in ms (e.g. -1000 or 500)"); return; }
+  runSubTransform({action: "shift", offset_ms: ms});
+};
+if ($("lib-sub-replace-apply")) $("lib-sub-replace-apply").onclick = () => {
+  const find = $("lib-sub-find") ? $("lib-sub-find").value : "";
+  const rep = $("lib-sub-replace") ? $("lib-sub-replace").value : "";
+  if (!find) { notice("Enter text to find"); return; }
+  runSubTransform({action: "replace", find, replace: rep, case_sensitive: false});
+};
+if ($("cleanup-scan")) $("cleanup-scan").onclick = async () => {
+  try {
+    const r = await api("/api/system/cleanup", {dry_run: true});
+    if ($("cleanup-status")) $("cleanup-status").textContent = r.count ? (r.count + " temp items (" + fmtBytes(r.total_bytes || 0) + ")") : "No orphaned temp files found.";
+  } catch (e) { notice(e.message); }
+};
+if ($("cleanup-run")) $("cleanup-run").onclick = async () => {
+  try {
+    const r = await api("/api/system/cleanup", {dry_run: false});
+    const msg = "Cleaned " + (r.removed_count || 0) + " items, freed " + fmtBytes(r.freed_bytes || 0);
+    if ($("cleanup-status")) $("cleanup-status").textContent = msg;
+    notice(msg, true);
+    refreshSystem();
+  } catch (e) { notice(e.message); }
+};
 $("lib-sub-download").onclick=()=>{ if(!editingSubPath)return; downloadFile(editingSubPath, editingSubPath.split("/").pop() || "subtitle.srt"); };
 $("lib-sub-delete").onclick=async()=>{ if(!editingSubPath)return; if(!confirm("Delete subtitle file " + editingSubPath + "?"))return; try{ notice(""); libData=await api("/api/library/delete",{path:editingSubPath,include_sidecars:false}); closeSubtitleEditor(); renderLibrary(); }catch(e){notice(e.message);} };
 $("up-btn").onclick=()=>{

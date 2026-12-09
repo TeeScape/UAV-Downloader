@@ -313,3 +313,33 @@ def test_gdrive_available_reads_rclone_config(tmp_path, monkeypatch):
     cfg.write_text("[gdrive]\ntype = drive\ntoken = {\"access_token\":\"x%y\"}\n", encoding="utf-8")
     assert conv_mod.gdrive_available(fresh=True) is True
 
+
+def test_build_convert_argv_mux_softsub_and_burn_hardsub(tmp_path):
+    src = tmp_path / "SHOW-01.mp4"
+    dst = tmp_path / "SHOW-01.out.mp4"
+    sub = tmp_path / "SHOW-01.th.srt"
+    sub.write_text("1\n00:00:01,000 --> 00:00:02,000\nสวัสดี\n", encoding="utf-8")
+
+    # Softsub mux with compatible H.264 + AAC -> copy streams + mov_text + tha
+    argv, strategy = conv_mod.build_convert_argv(
+        src, dst, "mux_softsub",
+        {"vcodec": "h264", "pix_fmt": "yuv420p", "has_audio": True, "acodec": "aac"},
+        sub_path=sub,
+    )
+    assert strategy == "mux_softsub_copy"
+    assert "-c:s" in argv and argv[argv.index("-c:s") + 1] == "mov_text"
+    assert "language=tha" in argv
+    assert argv[argv.index("-c:v") + 1] == "copy"
+
+    # Hardsub burn-in -> libx264 + subtitles filter with FontSize
+    argv_h, strategy_h = conv_mod.build_convert_argv(
+        src, dst, "burn_hardsub",
+        {"vcodec": "h264", "pix_fmt": "yuv420p", "has_audio": True, "acodec": "aac"},
+        sub_path=sub,
+        font_size=26,
+    )
+    assert strategy_h == "burn_hardsub"
+    assert argv_h[argv_h.index("-c:v") + 1] == "libx264"
+    vf_arg = argv_h[argv_h.index("-vf") + 1]
+    assert "subtitles=" in vf_arg and "FontSize=26" in vf_arg
+
