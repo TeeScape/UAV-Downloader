@@ -150,7 +150,8 @@ def validate_job(raw):
         allowed = cls in sites.FEATURED_SITE_CLASSES
         host = parsed.hostname or ''
         host_allowed = host in MISSAV_VIDEO_HOSTS or host in (
-            'jable.tv', 'fs1.app', 'jablet.com', 'jablet.tv', 'supjav.com',
+            'jable.tv', 'fs1.app', 'jablet.com', 'jablet.tv',
+            'supjav.com', 'www.supjav.com',
             '123av.com', 'www.123av.com',
             'hanime1.me', 'www.hanime1.me',
             'huangguoai.com', 'www.huangguoai.com')

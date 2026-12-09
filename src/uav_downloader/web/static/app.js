@@ -1659,7 +1659,7 @@ $("up-btn").onclick=()=>{
   xhr.send(file);
 };
 $("add").onclick=async()=>{
-  const urls=$("urls").value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean);
+  const urls=$("urls").value.split(/\r?\n/).map(value=>value.trim().replace(/^http:\/\/((?:www\.)?supjav\.com\/)/i,"https://$1")).filter(Boolean);
   if(!urls.length||urls.length>100){notice("Enter 1 to 100 URLs");return;}
   if(busy)return;
   const active=session;

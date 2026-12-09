@@ -37,9 +37,14 @@ _browser_scraper_lock = _threading.Lock()
 
 def _make_scraper():
     """Fresh scraper: curl_cffi (Cloudflare-capable) if available, else cloudscraper."""
+    proxy_url = os.environ.get('UAV_SUPJAV_PROXY', '').strip()
+    proxies = {'http': proxy_url, 'https': proxy_url} if proxy_url else None
     if _use_cffi:
-        return cffi_requests.Session(impersonate='chrome')
-    return cloudscraper.create_scraper(browser=request_headers, delay=10)
+        return cffi_requests.Session(impersonate='chrome', proxies=proxies)
+    sc = cloudscraper.create_scraper(browser=request_headers, delay=10)
+    if proxies:
+        sc.proxies.update(proxies)
+    return sc
 
 
 def _extract_tv_link(html_text):
@@ -335,10 +340,59 @@ def _parse_videos(soup):
 
 class SiteSupJav(M3U8Crawler):
     playlist_auth_params = ('t', 's')
-    website_pattern = r'https://supjav\.com/(?:(?:zh|ja)/)?\d+\.html$'
-    website_dirname_pattern = r'https://supjav\.com/(?:(?:zh|ja)/)?(\d+)\.html$'
+    website_pattern = r'https://(?:www\.)?supjav\.com/(?:(?:zh|ja|en)/)?\d+\.html$'
+    website_dirname_pattern = r'https://(?:www\.)?supjav\.com/(?:(?:zh|ja|en)/)?(\d+)\.html$'
     direct_site_name = 'SupJav'
     direct_default_referer = 'https://supjav.com/'
+
+    def _load_m3u8(self, url):
+        playlist = super()._load_m3u8(url)
+        if getattr(playlist, 'playlists', None):
+            base = self._playlist_base(playlist, url)
+            bases = []
+            for pl in playlist.playlists:
+                uri = getattr(pl, 'uri', '') or ''
+                if not uri:
+                    continue
+                full = urljoin(base, uri)
+                dir_base = full.rsplit('/', 1)[0] + '/'
+                res = getattr(getattr(pl, 'stream_info', None), 'resolution', None)
+                height = int(res[1]) if (isinstance(res, tuple) and len(res) == 2 and res[1]) else 0
+                bases.append((height, dir_base))
+            bases.sort(key=lambda item: item[0], reverse=True)
+            seen = []
+            for _h, b in bases:
+                if b not in seen:
+                    seen.append(b)
+            if len(seen) > 1:
+                self._variant_bases = seen
+        return playlist
+
+    def _media_get(self, url, timeout=20, stream=False):
+        response = super()._media_get(url, timeout=timeout, stream=stream)
+        if response.status_code in (403, 404, 410) and getattr(self, '_variant_bases', None):
+            matched_base = next((b for b in self._variant_bases if url.startswith(b)), None)
+            if matched_base is not None:
+                seg_tail = url[len(matched_base):]
+                for alt_base in self._variant_bases:
+                    if alt_base == matched_base:
+                        continue
+                    alt_resp = super()._media_get(alt_base + seg_tail, timeout=timeout, stream=stream)
+                    if alt_resp.status_code == 200:
+                        close = getattr(response, 'close', None)
+                        if callable(close):
+                            try:
+                                close()
+                            except Exception:
+                                pass
+                        return alt_resp
+                    close_alt = getattr(alt_resp, 'close', None)
+                    if callable(close_alt):
+                        try:
+                            close_alt()
+                        except Exception:
+                            pass
+        return response
 
     def _transform_segment(self, data):
         return _strip_fake_header(data)
