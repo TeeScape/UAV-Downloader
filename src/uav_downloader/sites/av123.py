@@ -9,7 +9,7 @@ import json
 import os
 import re
 import threading
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import cloudscraper
 from bs4 import BeautifulSoup
@@ -172,6 +172,55 @@ class Site123AV(M3U8Crawler):
                     if proxies:
                         cls._shared_scraper.proxies.update(proxies)
             return cls._shared_scraper
+
+    def _load_m3u8(self, url):
+        playlist = super()._load_m3u8(url)
+        if getattr(playlist, 'playlists', None):
+            base = self._playlist_base(playlist, url)
+            bases: list[tuple[int, str]] = []
+            for pl in playlist.playlists:
+                uri = getattr(pl, 'uri', '') or ''
+                if not uri:
+                    continue
+                full = urljoin(base, uri)
+                dir_base = full.rsplit('/', 1)[0] + '/'
+                res = getattr(getattr(pl, 'stream_info', None), 'resolution', None)
+                height = int(res[1]) if (isinstance(res, tuple) and len(res) == 2 and res[1]) else 0
+                bases.append((height, dir_base))
+            bases.sort(key=lambda item: item[0], reverse=True)
+            seen: list[str] = []
+            for _h, b in bases:
+                if b not in seen:
+                    seen.append(b)
+            if len(seen) > 1:
+                self._variant_bases = seen
+        return playlist
+
+    def _media_get(self, url, timeout=20, stream=False):
+        response = super()._media_get(url, timeout=timeout, stream=stream)
+        if response.status_code in (403, 404, 410) and getattr(self, '_variant_bases', None):
+            matched_base = next((b for b in self._variant_bases if url.startswith(b)), None)
+            if matched_base is not None:
+                seg_tail = url[len(matched_base):]
+                for alt_base in self._variant_bases:
+                    if alt_base == matched_base:
+                        continue
+                    alt_resp = super()._media_get(alt_base + seg_tail, timeout=timeout, stream=stream)
+                    if alt_resp.status_code == 200:
+                        close = getattr(response, 'close', None)
+                        if callable(close):
+                            try:
+                                close()
+                            except Exception:
+                                pass
+                        return alt_resp
+                    close_alt = getattr(alt_resp, 'close', None)
+                    if callable(close_alt):
+                        try:
+                            close_alt()
+                        except Exception:
+                            pass
+        return response
 
     def get_url_infos(self):
         scraper = self._get_scraper()
