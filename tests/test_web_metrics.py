@@ -100,3 +100,24 @@ def test_temp_cleanup_endpoint_scans_and_cleans_safely(tmp_path):
         srv.shutdown()
         srv.server_close()
         q.close()
+
+
+def test_acquire_heavy_lock_serializes_and_supports_cancel():
+    from uav_downloader.web.metrics import acquire_heavy_lock
+
+    lock = threading.Lock()
+    cancel1 = threading.Event()
+    cancel2 = threading.Event()
+    waited = []
+
+    assert acquire_heavy_lock(lock, cancel1) is True
+    # While locked, a second caller triggers on_wait and aborts when cancelled
+    cancel2.set()
+    assert acquire_heavy_lock(lock, cancel2, on_wait=lambda: waited.append("waiting")) is False
+    assert waited == ["waiting"]
+    lock.release()
+
+    # Once released, a fresh caller acquires immediately
+    cancel3 = threading.Event()
+    assert acquire_heavy_lock(lock, cancel3) is True
+    lock.release()

@@ -95,7 +95,10 @@ def make_server(host, port, token, queue, allowed_hosts=None):
         task_store=task_store,
         translator_store=translator_store,
     )
-    enhance_runner = enhance_mod.EnhanceRunner(queue.root, notifier=notifier, history=history_log)
+    heavy_lock = threading.Lock()
+    enhance_runner = enhance_mod.EnhanceRunner(
+        queue.root, notifier=notifier, history=history_log, heavy_lock=heavy_lock,
+    )
     export_runner = converter_mod.CloudExportRunner(queue.root, notifier=notifier, history=history_log)
     convert_runner = converter_mod.ConvertRunner(
         queue.root,
@@ -104,6 +107,7 @@ def make_server(host, port, token, queue, allowed_hosts=None):
         export_runner=export_runner,
         notifier=notifier,
         history=history_log,
+        heavy_lock=heavy_lock,
     )
     pikpak_runner = pikpak_mod.PikPakPullRunner(
         queue.root,

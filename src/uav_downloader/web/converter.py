@@ -830,13 +830,14 @@ class CloudExportRunner:
 class ConvertRunner:
     """Single-worker queued FFmpeg converter (MKV/AVI/WMV -> MP4) with pipeline chaining."""
 
-    def __init__(self, root: Path, *, enhance_runner=None, subtitle_runner=None, export_runner: CloudExportRunner | None = None, notifier=None, history=None):
+    def __init__(self, root: Path, *, enhance_runner=None, subtitle_runner=None, export_runner: CloudExportRunner | None = None, notifier=None, history=None, heavy_lock: threading.Lock | None = None):
         self.root = Path(root).resolve()
         self._enhance_runner = enhance_runner
         self._subtitle_runner = subtitle_runner
         self._export_runner = export_runner
         self._notifier = notifier
         self._history = history
+        self._heavy_lock = heavy_lock
         self._lock = threading.RLock()
         self._state: dict[str, Any] = {'status': 'idle', 'queued': 0}
         self._queue: list[dict[str, Any]] = []
@@ -1001,6 +1002,7 @@ class ConvertRunner:
         tmp_path = Path(tmp_name)
         tmp_sub_path: Path | None = None
         err_file = tempfile.TemporaryFile(mode='w+b')
+        heavy_acquired = False
         try:
             info = probe_streams(video)
             duration_us = max(0.0, float(info.get('duration_s') or 0.0) * 1_000_000.0)
@@ -1018,6 +1020,18 @@ class ConvertRunner:
                 start_time=item.get('start_time'),
                 end_time=item.get('end_time'),
             )
+            if strategy in {
+                'smart_transcode_h264', 'transcode_h264', 'transcode_h264_1080p',
+                'transcode_hevc', 'burn_hardsub', 'mux_softsub_transcode',
+            }:
+                from .metrics import acquire_heavy_lock
+                def _on_wait() -> None:
+                    with self._lock:
+                        self._state['stage'] = 'waiting_resource'
+                        self._state['percent'] = 0
+                if not acquire_heavy_lock(self._heavy_lock, self._cancelled, _on_wait):
+                    raise ValueError('Cancelled by user')
+                heavy_acquired = True
             with self._lock:
                 self._state['stage'] = strategy
                 self._state['percent'] = 1
@@ -1131,6 +1145,11 @@ class ConvertRunner:
                     detail='Cancelled by user' if cancelled else str(exc)[:200],
                 )
         finally:
+            if heavy_acquired and self._heavy_lock is not None:
+                try:
+                    self._heavy_lock.release()
+                except RuntimeError:
+                    pass
             if tmp_sub_path is not None and tmp_sub_path.exists():
                 try:
                     tmp_sub_path.unlink()

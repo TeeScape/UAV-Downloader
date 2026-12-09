@@ -697,10 +697,11 @@ def _copy_matching_subtitles(src_video: Path, dst_video: Path) -> None:
 class EnhanceRunner:
     """Single-worker queued background video enhancer (De-mosaic + AI Upscale + GFPGAN)."""
 
-    def __init__(self, root: Path, *, notifier=None, history=None):
+    def __init__(self, root: Path, *, notifier=None, history=None, heavy_lock: threading.Lock | None = None):
         self.root = Path(root).resolve()
         self._notifier = notifier
         self._history = history
+        self._heavy_lock = heavy_lock
         self._lock = threading.RLock()
         self._state: dict[str, Any] = {'status': 'idle', 'queued': 0}
         self._queue: list[tuple[Path, str, str, bool, Any]] = []
@@ -1287,7 +1288,15 @@ class EnhanceRunner:
 
         tmp_dir = Path(tempfile.mkdtemp(prefix='.enhance_', dir=str(video.parent)))
         lada_tmp = tmp_dir / 'lada_tmp'
+        heavy_acquired = False
         try:
+            from .metrics import acquire_heavy_lock
+            if not acquire_heavy_lock(
+                self._heavy_lock, self._cancelled,
+                lambda: self._set_stage('waiting_resource', 0),
+            ):
+                raise ValueError('Cancelled by user')
+            heavy_acquired = True
             source = video
             kind = spec['kind']
             final_target = (tmp_dir / 'enhanced_final.mp4') if compare_sbs else out_path
@@ -1497,4 +1506,9 @@ class EnhanceRunner:
                     detail='Cancelled by user' if cancelled else str(exc)[:200],
                 )
         finally:
+            if heavy_acquired and self._heavy_lock is not None:
+                try:
+                    self._heavy_lock.release()
+                except RuntimeError:
+                    pass
             shutil.rmtree(tmp_dir, ignore_errors=True)

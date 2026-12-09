@@ -19,6 +19,20 @@ _TEMP_FILE_PREFIXES = ('.conv_', '.uav_burn_')
 _TEMP_FILE_SUFFIXES = ('.part', '.ytdl', '.tmp')
 
 
+def acquire_heavy_lock(lock: threading.Lock | None, cancelled: threading.Event, on_wait=None) -> bool:
+    """Acquire shared heavy-job lock, polling cancellation every 0.3s while waiting."""
+    if lock is None:
+        return True
+    if lock.acquire(blocking=False):
+        return True
+    if on_wait is not None:
+        on_wait()
+    while not cancelled.is_set():
+        if lock.acquire(timeout=0.3):
+            return True
+    return False
+
+
 def _is_temp_dir(name: str) -> bool:
     return name.startswith(_TEMP_DIR_PREFIXES) or (name.startswith('.') and '.dm_ckpt_' in name)
 

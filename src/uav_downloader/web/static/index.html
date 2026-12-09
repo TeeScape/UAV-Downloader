@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UAV Downloader Web</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
+<body><main><div class="app-window"><header><div class="brand"><span class="mac-dots" aria-hidden="true"><i></i><i></i><i></i></span><img class="brand-icon" src="/favicon.svg" alt="" width="32" height="32"><div><h1>UAV Downloader</h1>
+<p id="brand-sub">Media Queue &amp; Studio</p></div></div>
+<nav id="nav-tabs" class="tabs" aria-label="Workspace tabs" hidden>
+<button id="tab-downloads" class="tab active icon-btn" type="button"><span>Downloads</span><span id="dl-badge" class="nav-badge" hidden>0</span></button>
+<button id="tab-library" class="tab icon-btn" type="button"><span>Library</span></button>
+<button id="tab-pikpak" class="tab icon-btn" type="button"><span>PikPak</span></button>
+<button id="tab-files" class="tab icon-btn" type="button"><span>Files</span></button>
+<button id="tab-history" class="tab icon-btn" type="button"><span>History</span></button>
+</nav>
+<div class="header-right">
+<div id="sys-gauge" class="sys-gauge" hidden aria-live="polite">
+<span class="g-pill">CPU <b id="g-cpu-val">--%</b></span><div id="g-cpu-fill" hidden></div>
+<span class="g-pill">RAM <b id="g-ram-val">--</b></span><div id="g-ram-fill" hidden></div>
+<span class="g-disk" id="g-disk-val">-- free</span>
+</div>
+<button id="notify-btn" class="icon-btn" type="button" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg><span>Settings</span></button>
+<button id="disconnect" class="icon-btn" type="button" hidden title="Disconnect"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg></button>
+</div></header>
+<section id="notify-panel" hidden>
+<div class="section-head"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M4.9 4.9l2.1 2.1m10 10 2.1 2.1M2 12h3m14 0h3M4.9 19.1 7 17m10-10 2.1-2.1"/></svg><span>Settings — AI Keys &amp; Notifications</span></h2><button id="notify-close" type="button">Done</button></div>
+<p class="meta settings-sub">Configure API keys once for all tabs. Keys are stored on the server with chmod 600 and never shown in plain text.</p>
+<div class="settings-grid">
+<div class="settings-card">
+<div class="sc-head"><strong>1. Groq API (Whisper + LLM)</strong><span id="groq-status" class="meta">Not configured</span></div>
+<label><span>Groq API Key (gsk_…)</span><input id="groq-key" type="password" autocomplete="off" placeholder="gsk_... (leave blank to keep)"></label>
+<label><span>Groq Whisper Model</span><select id="groq-model"><option value="whisper-large-v3-turbo">whisper-large-v3-turbo ($0.04/hr)</option><option value="whisper-large-v3">whisper-large-v3 ($0.111/hr)</option></select></label>
+<div class="actions"><button id="groq-save" class="primary" type="button">Save Groq</button><button id="groq-clear" type="button">Clear Key</button></div>
+</div>
+<div class="settings-card">
+<div class="sc-head"><strong>2. AI Subtitle Translator</strong><span id="tx-status" class="meta">Local</span></div>
+<label><span>Default Translator</span><select id="tx-provider"><option value="local">Local Translator (Free)</option><option value="openai">OpenAI GPT-4o-mini (~$0.03/film)</option><option value="groq">Groq LLM (reuses Groq key)</option></select></label>
+<label><span>OpenAI API Key (sk-…, optional)</span><input id="tx-openai-key" type="password" autocomplete="off" placeholder="sk-... (leave blank to keep)"></label>
+<div class="sc-pair">
+<label><span>OpenAI Model</span><select id="tx-openai-model"><option value="gpt-4o-mini">gpt-4o-mini</option><option value="gpt-4.1-mini">gpt-4.1-mini</option><option value="gpt-4o">gpt-4o</option></select></label>
+<label><span>Groq LLM Model</span><select id="tx-groq-model"><option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile</option><option value="qwen/qwen3-32b">qwen/qwen3-32b</option><option value="llama-3.1-8b-instant">llama-3.1-8b-instant</option></select></label>
+</div>
+<div class="actions"><button id="tx-save" class="primary" type="button">Save Translator</button><button id="tx-clear-openai" type="button">Clear OpenAI Key</button></div>
+</div>
+<div class="settings-card">
+<div class="sc-head"><strong>3. Webhook Alerts</strong><label class="toggle toggle-inline"><input id="nt-enabled" type="checkbox"><span>Enabled</span></label></div>
+<label><span>Discord Webhook URL</span><input id="nt-discord" type="url" placeholder="https://discord.com/api/webhooks/..."></label>
+<label><span>Generic HTTPS Webhook (optional)</span><input id="nt-generic" type="url" placeholder="https://example.com/hook"></label>
+<div class="sc-pair">
+<label><span>Telegram Bot Token</span><input id="nt-tg-tok" type="password" autocomplete="off" placeholder="123456:ABC..."></label>
+<label><span>Telegram Chat ID</span><input id="nt-tg-chat" type="text" placeholder="-1001234567890"></label>
+</div>
+<div class="actions"><button id="nt-save" class="primary" type="button">Save Alerts</button><button id="nt-test" type="button">Send Test</button><span id="nt-status" class="meta"></span></div>
+</div>
+</div>
+<div class="cleanup-bar">
+<div><strong>Storage &amp; Temp Cleanup</strong> <span id="cleanup-status" class="meta">Scan for orphaned de-mosaic checkpoints and .part files.</span></div>
+<div class="actions"><button id="cleanup-scan" type="button">Scan Temp Files</button><button id="cleanup-run" class="danger" type="button">Clean Temp Files</button></div>
+</div>
+</section>
+<section id="auth"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4"/></svg><span>Connect to your queue</span></h2>
+<p>Enter your access token. It stays saved in this browser for 365 days (1 year); click Disconnect anytime to clear it.</p>
+<label for="token">Access token</label><div class="row"><input id="token" type="password" autocomplete="off" spellcheck="false"><button id="connect" class="primary icon-btn"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg><span>Connect</span></button></div></section>
+<div id="app-shell" class="app-body" hidden>
+<div id="global-jobs" class="global-jobs" hidden aria-live="polite"></div>
+<div id="workspace">
+<section class="add-card"><div class="section-head head-tight"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m0 0-5-5m5 5 5-5M5 19h14"/></svg><span>Add Downloads</span></h2><span class="meta">Paste 1–100 video URLs (one per line)</span></div>
+<textarea id="urls" rows="3" placeholder="https://jable.tv/videos/…"></textarea>
+<div class="add-bar">
+<div class="add-opts">
+<select id="resolution" title="Video quality"><option value="highest">Quality: Highest</option><option value="1080">Quality: 1080p</option><option value="720">Quality: 720p</option><option value="480">Quality: 480p</option><option value="360">Quality: 360p</option><option value="lowest">Quality: Lowest</option></select>
+<select id="subtitle_mode" title="Auto AI Subtitles"><option value="none">Subtitles: None</option><option value="th">Subtitles: Thai (.th.srt)</option><option value="ja">Subtitles: Japanese (.ja.srt)</option><option value="en">Subtitles: English (.en.srt)</option><option value="zh">Subtitles: Chinese (.zh-TW.srt)</option></select>
+<label class="toggle toggle-inline"><input id="organize_by_actress" type="checkbox" checked><span>Organize by actress</span></label>
+</div>
+<button id="add" class="primary icon-btn" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add to Queue</span></button>
+</div>
+<details class="adv-toggle adv-after-bar"><summary>Advanced options &amp; Auto-Pipeline (workers, speed limit, enhance, cloud)</summary>
+<div class="settings settings-tight"><label><span>Segment workers</span><input id="workers" type="number" min="1" max="16" value="4"></label>
+<label><span>Limit MiB/s (0 unlimited)</span><input id="limit" type="number" min="0" max="1024" step="0.1" value="0"></label>
+<label><span>Auto Enhance</span><select id="auto_enhance"><option value="none">None</option><option value="demosaic_hq">De-mosaic HQ</option><option value="demosaic_ultra">De-mosaic Ultra</option><option value="demosaic_fast">De-mosaic Fast</option><option value="upscale_cinema_1080p">Upscale Cinema 1080p</option><option value="upscale_anime_2x">Upscale Anime 2x</option></select></label>
+<label><span>Auto Mux Sub</span><select id="auto_mux"><option value="none">None</option><option value="softsub">Softsub MP4</option><option value="hardsub">Hardsub MP4</option></select></label>
+<label><span>Auto Cloud Export</span><select id="auto_export"><option value="none">None</option><option value="gdrive">Google Drive</option><option value="pikpak">PikPak</option><option value="both">Both Clouds</option></select></label>
+<label class="toggle toggle-inline"><input id="delete_after_export" type="checkbox"><span>Auto-clean local after cloud</span></label></div></details>
+</section>
+<section><div class="section-head"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg><span>Download Queue</span></h2><button id="clear" class="icon-btn" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg><span>Clear finished</span></button></div>
+<div id="halted" hidden><p>Storage error: queue halted. Check disk health and free space before continuing.</p><button id="resume">Disk checked — resume queue</button></div>
+<div id="jobs"></div></section>
+</div>
+<div id="library-view" hidden>
+<div class="lib-toolbar">
+<div class="lib-filters lib-filters-inline"><input id="lib-search" type="search" placeholder="Search video, code, or actress…"><select id="lib-folder"><option value="">All folders</option></select><select id="lib-status-filter"><option value="">All statuses</option><option value="th">Has Thai Sub</option><option value="noth">No Thai Sub</option><option value="enhanced">Enhanced / Clean</option></select><select id="lib-sort"><option value="newest">Newest</option><option value="largest">Largest</option><option value="name">Name A–Z</option></select></div>
+<div class="actions">
+<button id="lib-upload-toggle" type="button">+ Upload</button>
+<button id="lib-tips-toggle" type="button">Tips</button>
+<button id="lib-refresh" type="button">Refresh</button>
+</div>
+</div>
+<p id="lib-stats" class="meta lib-stats-line">Loading library…</p>
+<section id="upload-drawer" hidden>
+<div class="section-head"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-5 5m5-5 5 5M5 20h14"/></svg><span>Upload Local Video</span></h2><button id="up-close" type="button">Close</button></div>
+<div class="upload-grid">
+<label><span>Video file (.mp4, .mkv, .avi, .webm, .mov, .wmv, .flv)</span><input id="up-file" type="file" accept=".mp4,.mkv,.avi,.webm,.mov,.ts,.wmv,.flv,.m4v,.mpg,.mpeg,video/*"></label>
+<label><span>Actress / Folder (optional)</span><input id="up-folder" type="text" placeholder="e.g. Yua Mikami"></label>
+<label><span>AI Subtitles</span><select id="up-sub"><option value="th">Thai (.th.srt)</option><option value="ja">Japanese (.ja.srt)</option><option value="en">English (.en.srt)</option><option value="zh">Traditional Chinese (.zh-TW.srt)</option><option value="none">None (upload only)</option></select></label>
+</div>
+<div class="actions"><button id="up-btn" class="primary icon-btn" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-5 5m5-5 5 5"/></svg><span>Upload &amp; Generate</span></button><span id="up-status" class="meta"></span></div>
+<progress id="up-progress" value="0" max="100" hidden></progress>
+</section>
+<section id="lib-tips-box" class="tips-card" hidden>
+<div class="section-head head-tight"><h3>Recommended Presets &amp; Workflow</h3><button id="lib-tips-close" type="button">Close</button></div>
+<ul class="tips-list">
+<li><strong>Fast &amp; Natural Thai Subtitles:</strong> Open <strong>Settings</strong> to add your Groq + OpenAI keys, then click <strong>✨ Studio → AI Subtitles → Fast &amp; Best Thai</strong> (~3 min for a 2.5h video).</li>
+<li><strong>Best overall realism (no mosaic):</strong> <code>AI Upscale: Cinema 1080p (+Face)</code>. Choose <code>Cinema 4K (+Face)</code> for 4K displays.</li>
+<li><strong>Best mosaic removal:</strong> <code>De-mosaic: Ultra Stable</code> (Lada <code>v1.2_full</code> + clip 300). Enter <strong>Segments</strong> (e.g. <code>12:00-25:00</code>) or use <strong>Preview 10s</strong> with <strong>Before/After split</strong> first.</li>
+<li><strong>Convert MKV/AVI to MP4:</strong> Use <code>Smart MP4</code> for lossless fast remux or H.264+AAC transcoding.</li>
+</ul>
+</section>
+<div id="lib-conv-banner" class="sub-banner" hidden></div>
+<div id="lib-sub-banner" class="sub-banner" hidden></div>
+<div id="lib-enh-banner" class="sub-banner" hidden></div>
+<div id="lib-exp-banner" class="sub-banner" hidden></div>
+<div id="lib-player" class="player-box" hidden>
+<div class="section-head"><h3 id="lib-player-title">Video Player</h3><div class="actions"><select id="lib-player-speed" class="batch-select" title="Playback speed"><option value="0.75">0.75x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select><button id="lib-player-copy" type="button" title="Copy 6-hour stream URL for VLC / Infuse">Copy Stream URL</button><button id="lib-player-close" type="button">Close Player</button></div></div>
+<video id="lib-video" controls playsinline preload="metadata"></video>
+</div>
+<div id="lib-editor" class="sub-editor" hidden>
+<div class="section-head"><h3 id="lib-editor-title">Subtitle Editor</h3><div class="actions"><button id="lib-sub-save" class="primary" type="button">Save .srt</button><button id="lib-sub-download" type="button">Download .srt</button><button id="lib-sub-delete" class="danger" type="button">Delete .srt</button><button id="lib-sub-close" type="button">Close</button></div></div>
+<div class="sub-tools">
+<div class="sub-tool-group"><span class="meta">Shift:</span><button id="lib-sub-shift-m500" type="button">-0.5s</button><button id="lib-sub-shift-p500" type="button">+0.5s</button><input id="lib-sub-shift-ms" class="sub-ms-input" type="number" step="100" placeholder="ms"><button id="lib-sub-shift-apply" type="button">Apply</button></div>
+<div class="sub-tool-group"><input id="lib-sub-find" class="sub-find-input" type="text" placeholder="Find text…"><input id="lib-sub-replace" class="sub-find-input" type="text" placeholder="Replace with…"><button id="lib-sub-replace-apply" type="button">Replace All</button></div>
+</div>
+<textarea id="lib-sub-text" rows="14" spellcheck="false"></textarea>
+</div>
+<div id="lib-batch" class="batch-bar" hidden>
+<span id="lib-batch-count" class="batch-count">0 selected</span>
+<button id="lib-b-all" type="button">Select all</button>
+<button id="lib-b-clear" type="button">Clear</button>
+<button id="lib-b-mp4" class="primary" type="button">Convert → MP4</button>
+<button id="lib-b-sub" type="button">Thai Sub</button>
+<select id="lib-b-dest" class="batch-select"><option value="gdrive">Google Drive</option><option value="pikpak">PikPak</option><option value="both">Both Clouds</option></select>
+<button id="lib-b-cloud" type="button">Send to Cloud</button>
+<button id="lib-b-del" class="danger" type="button">Delete Selected</button>
+</div>
+<div id="lib-list"></div>
+</div>
+<div id="files-view" hidden>
+<section>
+<div class="section-head"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h5l2 2h5a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/><path d="M8 11h8M8 15h5"/></svg><span>File Manager</span></h2>
+<div class="actions"><button id="fm-mkdir" type="button">New Folder</button><button id="fm-upload-btn" class="primary" type="button">Upload File</button><input id="fm-up-file" type="file" hidden><button id="fm-refresh" type="button">Refresh</button></div></div>
+<p id="fm-stats" class="meta">Loading files…</p>
+<div id="fm-up-wrap" hidden><p id="fm-up-status" class="meta"></p><progress id="fm-up-progress" value="0" max="100"></progress></div>
+<nav id="fm-crumbs" class="crumbs" aria-label="Folder path"></nav>
+<div class="fm-filters">
+<input id="fm-search" type="search" placeholder="Filter files and folders in this directory…">
+<select id="fm-sort"><option value="name">Sort: Name (A→Z)</option><option value="size">Sort: Largest first</option><option value="mtime">Sort: Newest first</option></select>
+<label class="toggle toggle-inline"><input id="fm-hidden" type="checkbox"><span>Show hidden</span></label>
+</div>
+<div id="fm-player" class="player-box" hidden>
+<div class="section-head"><h3 id="fm-player-title">Video Player</h3><button id="fm-player-close" type="button">Close Player</button></div>
+<video id="fm-video" controls playsinline preload="metadata"></video>
+</div>
+<div id="fm-editor" class="sub-editor" hidden>
+<div class="section-head"><h3 id="fm-editor-title">File Editor</h3><div class="actions"><button id="fm-ed-save" class="primary" type="button">Save</button><button id="fm-ed-dl" type="button">Download</button><button id="fm-ed-close" type="button">Close</button></div></div>
+<textarea id="fm-ed-text" rows="16" spellcheck="false"></textarea>
+</div>
+<div id="fm-batch" class="batch-bar" hidden>
+<span id="fm-batch-count" class="batch-count">0 selected</span>
+<button id="fm-b-all" type="button">Select all</button>
+<button id="fm-b-clear" type="button">Clear</button>
+<button id="fm-b-move" class="primary" type="button">Move Selected</button>
+<button id="fm-b-del" class="danger" type="button">Delete Selected</button>
+</div>
+<div id="fm-list"></div>
+</section>
+</div>
+<div id="pikpak-view" hidden>
+<section>
+<div class="section-head"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a4 4 0 0 1-.8-7.9A5.5 5.5 0 0 1 17 8.5 3.5 3.5 0 0 1 17.5 15.5H16M12 11v9m0 0-3-3m3 3 3-3"/></svg><span>PikPak Cloud Browser</span></h2>
+<button id="pp-refresh" class="icon-btn" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg><span>Refresh</span></button></div>
+<div id="pp-banner" class="sub-banner" hidden></div>
+<div id="pp-pipe-banner" class="sub-banner" hidden></div>
+<div class="recipe-bar" aria-label="Quick workflow presets">
+<span class="recipe-lbl">Quick workflow:</span>
+<button id="pp-rec-mp4" class="recipe-btn" type="button">MKV/AVI → MP4 + Cloud</button>
+<button id="pp-rec-full" class="recipe-btn" type="button">MP4 → Cinema 1080p + Cloud</button>
+<button id="pp-rec-sub" class="recipe-btn" type="button">Pull + Thai Sub</button>
+<button id="pp-rec-pull" class="recipe-btn" type="button">Pull Only</button>
+</div>
+<div class="pp-steps">
+<div class="pp-step"><div class="pp-step-title"><span class="step-num">1</span>Save &amp; Convert</div>
+<label><span>Actress / Folder (optional)</span><input id="pp-folder" type="text" placeholder="e.g. Yua Mikami"></label>
+<label><span>Convert format</span><select id="pp-convert"><option value="none">None (keep original)</option><option value="mp4_smart">Smart MP4 (auto remux / H.264)</option><option value="mp4_h264">MP4 H.264 (CRF 20, universal)</option><option value="mp4_h264_1080p">MP4 H.264 1080p</option><option value="mp4_hevc">MP4 HEVC / H.265 (smaller)</option><option value="mp4_remux">MP4 Remux Copy (fastest)</option></select></label>
+<label class="toggle toggle-step"><input id="pp-del-src" type="checkbox"><span>Delete original MKV/AVI after MP4 convert</span></label>
+</div>
+<div class="pp-step"><div class="pp-step-title"><span class="step-num">2</span>AI Enhance &amp; Subtitles</div>
+<label><span>Upscale / De-mosaic</span><select id="pp-enhance"><option value="none">None (upscale later)</option><option value="upscale_cinema_1080p">AI Upscale: Cinema 1080p (+Face)</option><option value="upscale_cinema_4k">AI Upscale: Cinema 4K (+Face)</option><option value="upscale_face_2x">AI Upscale 2x + Face Restore</option><option value="upscale_general_2x">AI Upscale 2x (General)</option><option value="upscale_anime_2x">AI Upscale 2x (Fast)</option><option value="upscale_general_4x">AI Upscale 4x (General)</option><option value="demosaic_hq">De-mosaic: Realistic HQ</option><option value="demosaic_ultra">De-mosaic: Ultra Stable (Clip 300)</option><option value="demosaic_fast">De-mosaic: Fast</option><option value="demosaic_upscale2x">De-mosaic HQ + Upscale 2x (+Face)</option></select></label>
+<label><span>AI Subtitles</span><select id="pp-sub"><option value="none">None</option><option value="th">Thai (.th.srt)</option><option value="ja">Japanese (.ja.srt)</option><option value="en">English (.en.srt)</option><option value="zh">Traditional Chinese (.zh-TW.srt)</option></select></label>
+</div>
+<div class="pp-step"><div class="pp-step-title"><span class="step-num">3</span>Cloud Backup</div>
+<label><span>Export result to cloud</span><select id="pp-export"><option value="none">Keep on server only</option><option value="pikpak">PikPak (/converted)</option><option value="gdrive">Google Drive (gdrive:converted)</option><option value="both">Both PikPak + Google Drive</option></select></label>
+<label><span>Cloud folder (optional)</span><input id="pp-export-folder" type="text" placeholder="converted"></label>
+<label class="toggle toggle-step"><input id="pp-del-after" type="checkbox"><span>Auto-delete local file after cloud upload</span></label>
+</div>
+</div>
+<div id="pp-summary" class="pipe-summary">Pipeline: Pull from PikPak → Keep on server</div>
+<nav id="pp-crumbs" class="crumbs" aria-label="PikPak path"></nav>
+<div id="pp-batch" class="batch-bar" hidden>
+<span id="pp-batch-count" class="batch-count">0 selected</span>
+<button id="pp-b-all" type="button">Select all files</button>
+<button id="pp-b-clear" type="button">Clear</button>
+<button id="pp-b-pull" class="primary" type="button">Pull &amp; Run Selected</button>
+</div>
+<div id="pp-list"></div>
+<div class="actions mt-12"><button id="pp-more" type="button" hidden>Load more</button></div>
+</section>
+</div>
+<div id="history-view" hidden>
+<section>
+<div class="section-head"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Download &amp; Activity Log</span></h2>
+<div class="actions"><button id="hist-refresh" type="button">Refresh</button><button id="hist-csv" type="button">Export CSV</button><button id="hist-clear" class="danger" type="button">Clear Log</button></div></div>
+<p id="hist-stats" class="meta">Loading history…</p>
+<div class="hist-filters">
+<input id="hist-search" type="search" placeholder="Search filename, URL, or detail…">
+<select id="hist-kind"><option value="">All types</option><option value="download">Web Download</option><option value="pikpak">PikPak Pull</option><option value="upload">Browser Upload</option><option value="convert">Convert MP4</option><option value="subtitle">AI Subtitle</option><option value="enhance">AI Enhance</option><option value="export">Cloud Export</option><option value="cleanup">Temp Cleanup</option></select>
+<select id="hist-status"><option value="">All statuses</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select>
+</div>
+<div id="hist-list"></div>
+</section>
+</div>
+</div>
+</div>
+<p id="notice" role="status" aria-live="polite"></p>
+</main></body></html>
