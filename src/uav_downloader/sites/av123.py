@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import re
 import threading
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -161,11 +162,15 @@ class Site123AV(M3U8Crawler):
     def _get_scraper(cls):
         with cls._scraper_lock:
             if cls._shared_scraper is None:
+                proxy_url = os.environ.get('UAV_123AV_PROXY', '').strip()
+                proxies = {'http': proxy_url, 'https': proxy_url} if proxy_url else None
                 if _use_cffi:
-                    cls._shared_scraper = cffi_requests.Session(impersonate='chrome')
+                    cls._shared_scraper = cffi_requests.Session(impersonate='chrome', proxies=proxies)
                 else:
                     cls._shared_scraper = cloudscraper.create_scraper(
                         browser=request_headers, delay=10)
+                    if proxies:
+                        cls._shared_scraper.proxies.update(proxies)
             return cls._shared_scraper
 
     def get_url_infos(self):
