@@ -110,6 +110,30 @@ class SiteMissAV(M3U8Crawler):
     _cooldown_lock = threading.Lock()
     _media_cooldowns = {}  # (scheme, host, port) -> (monotonic deadline, status)
 
+    def _load_m3u8(self, url):
+        playlist = super()._load_m3u8(url)
+        if getattr(playlist, 'playlists', None):
+            base = self._playlist_base(playlist, url)
+            bases: list[tuple[int, str]] = []
+            for pl in playlist.playlists:
+                uri = getattr(pl, 'uri', '') or ''
+                if not uri:
+                    continue
+                full = urljoin(base, uri)
+                dir_base = full.rsplit('/', 1)[0] + '/'
+                res = getattr(getattr(pl, 'stream_info', None), 'resolution', None)
+                height = int(res[1]) if (isinstance(res, tuple) and len(res) == 2 and res[1]) else 0
+                bases.append((height, dir_base))
+            # Order highest -> lowest so fallback picks the best available quality first
+            bases.sort(key=lambda item: item[0], reverse=True)
+            seen: list[str] = []
+            for _h, b in bases:
+                if b not in seen:
+                    seen.append(b)
+            if len(seen) > 1:
+                self._variant_bases = seen
+        return playlist
+
     def _media_get(self, url, timeout=20, stream=False):
         # Share the requested pause across jobs for this origin only. Don't occupy a worker
         # sleeping for an arbitrary server delay; the ordinary bounded retry
@@ -124,6 +148,28 @@ class SiteMissAV(M3U8Crawler):
                 raise _MediaCooldown(status)
             cooldowns.pop(origin, None)
         response = super()._media_get(url, timeout=timeout, stream=stream)
+        if response.status_code == 403 and getattr(self, '_variant_bases', None):
+            matched_base = next((b for b in self._variant_bases if url.startswith(b)), None)
+            if matched_base is not None:
+                seg_tail = url[len(matched_base):]
+                for alt_base in self._variant_bases:
+                    if alt_base == matched_base:
+                        continue
+                    alt_resp = super()._media_get(alt_base + seg_tail, timeout=timeout, stream=stream)
+                    if alt_resp.status_code == 200:
+                        close = getattr(response, 'close', None)
+                        if callable(close):
+                            try:
+                                close()
+                            except Exception:
+                                pass
+                        return alt_resp
+                    close_alt = getattr(alt_resp, 'close', None)
+                    if callable(close_alt):
+                        try:
+                            close_alt()
+                        except Exception:
+                            pass
         if response.status_code in (429, 503):
             raw = str((getattr(response, 'headers', None) or {}).get('Retry-After', '')).strip()
             try:
