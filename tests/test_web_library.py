@@ -471,3 +471,19 @@ def test_subtitle_transform_shift_and_replace(lib_web):
     assert res["cues_changed"] == 1
     assert "ขอบคุณ ยูอา หนึ่ง" in res["content"]
     assert res["content"].startswith("1\n00:00:00,000")
+
+
+def test_scan_library_populates_status_badges(tmp_path):
+    from uav_downloader.web.library import scan_library
+
+    dl = tmp_path / "dl"
+    (dl / "Actress").mkdir(parents=True)
+    (dl / "Actress" / "ABC-01.demosaic.softsub.mp4").write_bytes(b"mp4")
+    (dl / "Actress" / "ABC-01.demosaic.softsub.th.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
+
+    res = scan_library(dl)
+    assert res["total_videos"] == 1
+    vid = res["videos"][0]
+    assert vid["has_th_sub"] is True
+    assert vid["is_enhanced"] is True
+    assert set(vid["badges"]) >= {"TH Sub", "De-mosaic", "Softsub"}

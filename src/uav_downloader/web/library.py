@@ -165,6 +165,24 @@ def scan_library(root: Path, subtitle_task: dict | None = None) -> dict:
             if not actresses and folder_label and folder_label != 'Unknown':
                 actresses = [folder_label.split('/')[0]]
             subs = subtitles_by_stem.get(fpath.stem, [])
+            stem_low = fpath.stem.lower()
+            badges: list[str] = []
+            if any(s['lang'] == 'th' for s in subs):
+                badges.append('TH Sub')
+            if any(s['lang'] == 'ja' for s in subs):
+                badges.append('JA Sub')
+            if '.demosaic' in stem_low:
+                badges.append('De-mosaic')
+            if '.upscale' in stem_low:
+                badges.append('Upscale')
+            if '.clean' in stem_low:
+                badges.append('Clean')
+            if '.softsub' in stem_low:
+                badges.append('Softsub')
+            if '.hardsub' in stem_low:
+                badges.append('Hardsub')
+            if '.trim' in stem_low:
+                badges.append('Trim')
             videos.append({
                 'path': fpath.relative_to(root_resolved).as_posix(),
                 'name': fpath.name,
@@ -174,6 +192,11 @@ def scan_library(root: Path, subtitle_task: dict | None = None) -> dict:
                 'size': st.st_size,
                 'mtime': int(st.st_mtime),
                 'subtitles': subs,
+                'badges': badges,
+                'has_th_sub': any(s['lang'] == 'th' for s in subs),
+                'is_enhanced': any(
+                    tag in stem_low for tag in ('.demosaic', '.upscale', '.clean', '.softsub', '.hardsub', '.trim')
+                ),
                 'url': str(info.get('url') or ''),
             })
 

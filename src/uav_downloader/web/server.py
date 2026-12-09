@@ -114,6 +114,41 @@ def make_server(host, port, token, queue, allowed_hosts=None):
         notifier=notifier,
         history=history_log,
     )
+    def _on_download_complete(job):
+        rel_path = str(job.get('output_path') or '').strip()
+        if not rel_path:
+            return
+        auto_enh = str(job.get('auto_enhance') or 'none').strip()
+        auto_mux = str(job.get('auto_mux') or 'none').strip()
+        auto_exp = str(job.get('auto_export') or 'none').strip()
+        del_after = bool(job.get('delete_after_export', False))
+        try:
+            if auto_enh != 'none':
+                cb = None
+                if auto_exp != 'none':
+                    def _exp_cb(out_rel: str, d=auto_exp, da=del_after):
+                        export_runner.enqueue(out_rel, d, include_subtitles=True, delete_after_export=da)
+                    cb = _exp_cb
+                enhance_runner.enqueue(rel_path, auto_enh, preview=False, on_complete=cb)
+            elif auto_mux != 'none':
+                mux_preset = 'mux_softsub' if auto_mux == 'softsub' else 'burn_hardsub'
+                convert_runner.enqueue(
+                    rel_path, mux_preset,
+                    export_dest=auto_exp,
+                    delete_after_export=del_after,
+                )
+            elif auto_exp != 'none':
+                export_runner.enqueue(
+                    rel_path, auto_exp,
+                    include_subtitles=True,
+                    delete_after_export=del_after,
+                )
+        except Exception:
+            pass
+
+    if getattr(queue, '_on_job_complete', None) is None:
+        queue._on_job_complete = _on_download_complete
+
     # Auto-resume any persisted subtitle jobs interrupted by a server restart
     for saved_sub in task_store.pop_all('subtitle'):
         try:
@@ -708,7 +743,7 @@ def make_server(host, port, token, queue, allowed_hosts=None):
                     allowed_keys = {
                         'path', 'preset', 'delete_source',
                         'then_enhance', 'then_subtitle', 'export_dest', 'export_folder',
-                        'delete_after_export', 'sub_path', 'font_size',
+                        'delete_after_export', 'sub_path', 'font_size', 'start_time', 'end_time',
                     }
                     if not set(data) <= allowed_keys or 'path' not in data:
                         raise ValueError('Expected path and optional convert settings')
@@ -731,6 +766,8 @@ def make_server(host, port, token, queue, allowed_hosts=None):
                         delete_after_export=bool(data.get('delete_after_export', False)),
                         sub_path=sub_path_val,
                         font_size=font_size_val,
+                        start_time=data.get('start_time'),
+                        end_time=data.get('end_time'),
                     )
                     self._send(202, {'convert_task': task})
                     return

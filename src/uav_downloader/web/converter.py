@@ -78,6 +78,11 @@ CONVERT_PRESETS: dict[str, dict[str, Any]] = {
         'preset': 'medium',
         'audio_bitrate': '192k',
     },
+    'trim_lossless': {
+        'label': 'Lossless Trim / Cut (fast copy)',
+        'ext': '.mp4',
+        'mode': 'trim_lossless',
+    },
 }
 
 _COPY_COMPAT_VCODECS = frozenset({'h264'})
@@ -294,6 +299,8 @@ def build_convert_argv(
     *,
     sub_path: Path | None = None,
     font_size: int = 22,
+    start_time: float | None = None,
+    end_time: float | None = None,
 ) -> tuple[list[str], str]:
     """Build ffmpeg argv and return ``(argv, strategy_label)``."""
     if preset not in CONVERT_PRESETS:
@@ -302,6 +309,24 @@ def build_convert_argv(
     mode = spec['mode']
     info = stream_info or {}
     ffmpeg = shutil.which('ffmpeg') or 'ffmpeg'
+
+    if mode == 'trim_lossless':
+        st = float(start_time or 0.0)
+        et = float(end_time) if end_time is not None else None
+        if st < 0:
+            raise ValueError('Start time must be >= 0')
+        if et is not None and et <= st:
+            raise ValueError('End time must be greater than start time')
+        if st == 0.0 and et is None:
+            raise ValueError('Specify a start time and/or end time to trim')
+        argv = [ffmpeg, '-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats']
+        if st > 0.0:
+            argv += ['-ss', f'{st:.3f}']
+        argv += ['-i', str(src)]
+        if et is not None:
+            argv += ['-t', f'{(et - st):.3f}']
+        argv += ['-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', '-avoid_negative_ts', 'make_zero', '-movflags', '+faststart', str(dst)]
+        return argv, 'trim_lossless_copy'
 
     if mode in {'mux_softsub', 'burn_hardsub'}:
         if sub_path is None:
@@ -852,6 +877,8 @@ class ConvertRunner:
         delete_after_export: bool = False,
         sub_path: str = '',
         font_size: int = 22,
+        start_time: Any = None,
+        end_time: Any = None,
     ) -> dict[str, Any]:
         if preset not in CONVERT_PRESETS:
             raise ValueError(f'Unsupported convert preset: {preset}')
@@ -875,6 +902,17 @@ class ConvertRunner:
             explicit_sub = resolve_safe_path(self.root, sub_path, must_exist=True) if sub_path else None
             resolved_sub = _pick_subtitle_for_video(video, explicit_sub)
 
+        trim_start: float | None = None
+        trim_end: float | None = None
+        if preset == 'trim_lossless':
+            from .enhance import parse_timestamp_seconds
+            trim_start = parse_timestamp_seconds(start_time) if str(start_time or '').strip() else 0.0
+            trim_end = parse_timestamp_seconds(end_time) if str(end_time or '').strip() else None
+            if trim_end is not None and trim_end <= trim_start:
+                raise ValueError('End time must be greater than start time')
+            if trim_start == 0.0 and trim_end is None:
+                raise ValueError('Specify a start time and/or end time to trim')
+
         item = {
             'video': video,
             'rel_path': rel_norm,
@@ -887,6 +925,8 @@ class ConvertRunner:
             'delete_after_export': bool(delete_after_export),
             'sub_path': resolved_sub,
             'font_size': max(14, min(44, int(font_size or 22))),
+            'start_time': trim_start,
+            'end_time': trim_end,
         }
         with self._lock:
             if self._state.get('status') == 'running':
@@ -940,9 +980,11 @@ class ConvertRunner:
             suffix_tag = '.softsub'
         elif preset == 'burn_hardsub':
             suffix_tag = '.hardsub'
+        elif preset == 'trim_lossless':
+            suffix_tag = '.trim'
         else:
             suffix_tag = '.converted'
-        if preset in {'mux_softsub', 'burn_hardsub'}:
+        if preset in {'mux_softsub', 'burn_hardsub', 'trim_lossless'}:
             out_path = video.parent / f'{video.stem}{suffix_tag}{ext}'
             if out_path.exists():
                 out_path = video.parent / f'{video.stem}{suffix_tag}_{int(time.time())}{ext}'
@@ -973,6 +1015,8 @@ class ConvertRunner:
                 video, tmp_path, preset, info,
                 sub_path=sub_for_argv,
                 font_size=int(item.get('font_size') or 22),
+                start_time=item.get('start_time'),
+                end_time=item.get('end_time'),
             )
             with self._lock:
                 self._state['stage'] = strategy

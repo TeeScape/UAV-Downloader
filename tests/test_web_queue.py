@@ -513,3 +513,51 @@ def test_failed_job_auto_retry_can_be_cancelled(tmp_path):
         assert after['next_retry_at'] == 0
     finally:
         q.close()
+
+
+def test_auto_pipeline_validation_and_completion_callback(tmp_path):
+    job_cfg = validate_job({
+        'url': URL,
+        'subtitle_mode': 'th',
+        'auto_enhance': 'demosaic_hq',
+        'auto_export': 'gdrive',
+        'delete_after_export': True,
+    })
+    assert job_cfg['auto_enhance'] == 'demosaic_hq'
+    assert job_cfg['auto_export'] == 'gdrive'
+    assert job_cfg['delete_after_export'] is True
+
+    with pytest.raises(ValueError):
+        validate_job({'url': URL, 'auto_enhance': 'bad_preset'})
+
+    seen = []
+    done = threading.Event()
+
+    def fake_runner(job, root, _cancel, progress):
+        progress(100, 100, 0, 'output:Actress/VID-01.mp4')
+        return True
+
+    def on_done(job):
+        seen.append(job)
+        done.set()
+
+    q = QueueManager(
+        tmp_path / 'downloads',
+        tmp_path / 'state',
+        runner=fake_runner,
+        autostart=True,
+        on_job_complete=on_done,
+    )
+    try:
+        q.add([{
+            'url': URL,
+            'auto_enhance': 'demosaic_hq',
+            'auto_export': 'both',
+            'delete_after_export': True,
+        }])
+        assert done.wait(timeout=3.0)
+        assert seen[0]['output_path'] == 'Actress/VID-01.mp4'
+        assert seen[0]['auto_enhance'] == 'demosaic_hq'
+        assert seen[0]['auto_export'] == 'both'
+    finally:
+        q.close()

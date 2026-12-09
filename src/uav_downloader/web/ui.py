@@ -80,9 +80,13 @@ HTML = '''<!doctype html>
 </div>
 <button id="add" class="primary icon-btn" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add to Queue</span></button>
 </div>
-<details class="adv-toggle adv-after-bar"><summary>Advanced options (workers, speed limit)</summary>
+<details class="adv-toggle adv-after-bar"><summary>Advanced options &amp; Auto-Pipeline (workers, speed limit, enhance, cloud)</summary>
 <div class="settings settings-tight"><label><span>Segment workers</span><input id="workers" type="number" min="1" max="16" value="4"></label>
-<label><span>Limit MiB/s (0 unlimited)</span><input id="limit" type="number" min="0" max="1024" step="0.1" value="0"></label></div></details>
+<label><span>Limit MiB/s (0 unlimited)</span><input id="limit" type="number" min="0" max="1024" step="0.1" value="0"></label>
+<label><span>Auto Enhance</span><select id="auto_enhance"><option value="none">None</option><option value="demosaic_hq">De-mosaic HQ</option><option value="demosaic_ultra">De-mosaic Ultra</option><option value="demosaic_fast">De-mosaic Fast</option><option value="upscale_cinema_1080p">Upscale Cinema 1080p</option><option value="upscale_anime_2x">Upscale Anime 2x</option></select></label>
+<label><span>Auto Mux Sub</span><select id="auto_mux"><option value="none">None</option><option value="softsub">Softsub MP4</option><option value="hardsub">Hardsub MP4</option></select></label>
+<label><span>Auto Cloud Export</span><select id="auto_export"><option value="none">None</option><option value="gdrive">Google Drive</option><option value="pikpak">PikPak</option><option value="both">Both Clouds</option></select></label>
+<label class="toggle toggle-inline"><input id="delete_after_export" type="checkbox"><span>Auto-clean local after cloud</span></label></div></details>
 </section>
 <section><div class="section-head"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg><span>Download Queue</span></h2><button id="clear" class="icon-btn" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg><span>Clear finished</span></button></div>
 <div id="halted" hidden><p>Storage error: queue halted. Check disk health and free space before continuing.</p><button id="resume">Disk checked — resume queue</button></div>
@@ -90,7 +94,7 @@ HTML = '''<!doctype html>
 </div>
 <div id="library-view" hidden>
 <div class="lib-toolbar">
-<div class="lib-filters lib-filters-inline"><input id="lib-search" type="search" placeholder="Search video, code, or actress…"><select id="lib-folder"><option value="">All folders</option></select></div>
+<div class="lib-filters lib-filters-inline"><input id="lib-search" type="search" placeholder="Search video, code, or actress…"><select id="lib-folder"><option value="">All folders</option></select><select id="lib-status-filter"><option value="">All statuses</option><option value="th">Has Thai Sub</option><option value="noth">No Thai Sub</option><option value="enhanced">Enhanced / Clean</option></select><select id="lib-sort"><option value="newest">Newest</option><option value="largest">Largest</option><option value="name">Name A–Z</option></select></div>
 <div class="actions">
 <button id="lib-upload-toggle" type="button">+ Upload</button>
 <button id="lib-tips-toggle" type="button">Tips</button>
@@ -471,6 +475,8 @@ button:focus-visible,summary:focus-visible{outline:none;box-shadow:0 0 0 3px var
 input.sub-ms-input{width:84px}
 input.sub-find-input{width:140px}
 .sub-mux-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:8px;border-top:1px dashed var(--sep)}
+.lib-badge{display:inline-block;padding:1px 6px;margin-left:5px;border-radius:999px;font-size:10.5px;font-weight:600;background:var(--blue-tint);color:var(--blue);vertical-align:middle}
+input.trim-input{width:96px;margin:0;padding:5px 8px;font-size:12px;min-height:30px}
 @media(max-width:860px){.upload-grid,.pp-steps,.tool-grid{grid-template-columns:1fr}.pp-row{flex-direction:column;align-items:flex-start}.header-right{width:100%;justify-content:space-between}}
 [hidden]{display:none!important}
 @media(min-width:960px){#workspace{max-width:100%}}
@@ -741,12 +747,19 @@ function renderLibrary() {
 
   const q = $("lib-search").value.trim().toLowerCase();
   const folderFilter = folderSel.value;
+  const stFilter = $("lib-status-filter") ? $("lib-status-filter").value : "";
+  const sortBy = $("lib-sort") ? $("lib-sort").value : "newest";
   const filtered = (libData.videos || []).filter(v => {
     if (folderFilter && v.folder !== folderFilter) return false;
+    if (stFilter === "th" && !v.has_th_sub) return false;
+    if (stFilter === "noth" && v.has_th_sub) return false;
+    if (stFilter === "enhanced" && !v.is_enhanced) return false;
     if (!q) return true;
     const hay = (v.name + " " + v.folder + " " + (v.actresses || []).join(" ")).toLowerCase();
     return hay.includes(q);
   });
+  if (sortBy === "largest") filtered.sort((a, b) => (b.size || 0) - (a.size || 0));
+  else if (sortBy === "name") filtered.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
   const validPaths = new Set((libData.videos || []).map(v => v.path));
   for (const p of Array.from(libSelected)) { if (!validPaths.has(p)) libSelected.delete(p); }
   const list = $("lib-list"), frag = document.createDocumentFragment();
@@ -770,6 +783,9 @@ function renderLibrary() {
     const titleWrap = node("p", v.name, "lib-title");
     const ext = (v.name.split(".").pop() || "").toLowerCase();
     if (ext) titleWrap.append(node("span", ext, "ext-badge" + (ext === "mp4" ? " mp4" : "")));
+    for (const bg of (v.badges || [])) {
+      titleWrap.append(node("span", bg, "lib-badge"));
+    }
     titleRow.append(chk, titleWrap);
     infoCol.append(titleRow);
     const meta = fmtBytes(v.size) + " · " + (v.folder ? v.folder : "Root") + " · " + fmtTime(v.mtime);
@@ -1137,12 +1153,33 @@ function renderLibrary() {
       enhFoot.append(enhBtns);
       paneEnh.append(enhGrid, enhAdv, enhFoot);
 
-      // Tab 3: Convert MP4
+      // Tab 3: Convert MP4 + Lossless Trim
       const convFoot = node("div", undefined, "studio-footer");
       const convLeft = node("div", undefined, "actions");
       convLeft.append(convSel);
       convFoot.append(convLeft, convBtn);
-      paneConv.append(convFoot);
+      const trimBar = node("div", undefined, "sub-mux-bar");
+      const trimLeft = node("div", undefined, "actions");
+      const trimStart = document.createElement("input");
+      trimStart.type = "text"; trimStart.className = "trim-input"; trimStart.placeholder = "Start (00:00)";
+      const trimEnd = document.createElement("input");
+      trimEnd.type = "text"; trimEnd.className = "trim-input"; trimEnd.placeholder = "End (optional)";
+      trimLeft.append(node("span", "Lossless Trim:", "meta"), trimStart, trimEnd);
+      const trimBtn = node("button", ctask.status === "running" ? "Queue Trim" : "Trim MP4");
+      trimBtn.type = "button";
+      trimBtn.onclick = async () => {
+        try {
+          notice("");
+          await api("/api/library/convert", {
+            path: v.path, preset: "trim_lossless",
+            start_time: trimStart.value.trim(), end_time: trimEnd.value.trim(),
+            delete_source: false,
+          });
+          await refreshLibrary();
+        } catch (e) { notice(e.message); }
+      };
+      trimBar.append(trimLeft, trimBtn);
+      paneConv.append(convFoot, trimBar);
 
       // Tab 4: Cloud Backup
       const cloudFoot = node("div", undefined, "studio-footer");
@@ -1980,6 +2017,8 @@ updatePikPakSummary();
 $("lib-refresh").onclick=refreshLibrary;
 $("lib-search").oninput=renderLibrary;
 $("lib-folder").onchange=renderLibrary;
+if ($("lib-status-filter")) $("lib-status-filter").onchange = renderLibrary;
+if ($("lib-sort")) $("lib-sort").onchange = renderLibrary;
 $("lib-sub-close").onclick=closeSubtitleEditor;
 if ($("lib-sub-text")) $("lib-sub-text").oninput = () => { subEditorDirty = true; };
 $("lib-sub-save").onclick=async()=>{ if(!editingSubPath)return; try{ notice(""); await api("/api/library/subtitle/save",{path:editingSubPath,content:$("lib-sub-text").value}); subEditorDirty = false; notice("Saved " + editingSubPath, true); await refreshLibrary(); }catch(e){notice(e.message);} };
@@ -2058,7 +2097,7 @@ $("up-btn").onclick=()=>{
   xhr.onerror=()=>{btn.disabled=false;prog.hidden=true;status.textContent="";notice("Upload network error");};
   xhr.send(file);
 };
-$("add").onclick=async()=>{const urls=$("urls").value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean);if(!urls.length||urls.length>100){notice("Enter 1 to 100 URLs");return;}const ok=await action("/api/queue",{jobs:urls.map(url=>({url,resolution:$("resolution").value,max_workers:Number($("workers").value),speed_limit_mib:Number($("limit").value),organize_by_actress:$("organize_by_actress").checked,subtitle_mode:$("subtitle_mode").value}))},"Added " + urls.length + (urls.length === 1 ? " video" : " videos") + " to queue");if(ok)$("urls").value="";};
+$("add").onclick=async()=>{const urls=$("urls").value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean);if(!urls.length||urls.length>100){notice("Enter 1 to 100 URLs");return;}const autoEnh=$("auto_enhance")?$("auto_enhance").value:"none";const autoMux=$("auto_mux")?$("auto_mux").value:"none";const autoExp=$("auto_export")?$("auto_export").value:"none";const delAfter=$("delete_after_export")?$("delete_after_export").checked:false;const ok=await action("/api/queue",{jobs:urls.map(url=>({url,resolution:$("resolution").value,max_workers:Number($("workers").value),speed_limit_mib:Number($("limit").value),organize_by_actress:$("organize_by_actress").checked,subtitle_mode:$("subtitle_mode").value,auto_enhance:autoEnh,auto_mux:autoMux,auto_export:autoExp,delete_after_export:delAfter}))},"Added " + urls.length + (urls.length === 1 ? " video" : " videos") + " to queue");if(ok)$("urls").value="";};
 $("clear").onclick=()=>action("/api/clear",{});
 $("resume").onclick=()=>{if(confirm("Have you checked disk health and free space?"))action("/api/resume",{});};
 if ($("lib-player-close")) $("lib-player-close").onclick = closeVideoPlayer;

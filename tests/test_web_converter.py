@@ -343,3 +343,22 @@ def test_build_convert_argv_mux_softsub_and_burn_hardsub(tmp_path):
     vf_arg = argv_h[argv_h.index("-vf") + 1]
     assert "subtitles=" in vf_arg and "FontSize=26" in vf_arg
 
+
+def test_build_convert_argv_trim_lossless(tmp_path):
+    src = tmp_path / "CLIP-01.mp4"
+    dst = tmp_path / "CLIP-01.trim.mp4"
+
+    argv, strategy = conv_mod.build_convert_argv(
+        src, dst, "trim_lossless", start_time=15.0, end_time=120.5,
+    )
+    assert strategy == "trim_lossless_copy"
+    assert argv[argv.index("-ss") + 1] == "15.000"
+    assert argv[argv.index("-t") + 1] == "105.500"
+    assert argv[argv.index("-c") + 1] == "copy"
+    assert "-avoid_negative_ts" in argv
+
+    with pytest.raises(ValueError, match="End time must be greater"):
+        conv_mod.build_convert_argv(src, dst, "trim_lossless", start_time=30.0, end_time=10.0)
+    with pytest.raises(ValueError, match="Specify a start time"):
+        conv_mod.build_convert_argv(src, dst, "trim_lossless", start_time=0.0, end_time=None)
+

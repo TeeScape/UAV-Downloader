@@ -56,8 +56,20 @@ def _fmt_retry_delay(seconds: float) -> str:
     return f'{sec}s'
 
 
+_AUTO_ENHANCE_MODES = frozenset({
+    'none', 'demosaic_hq', 'demosaic_fast', 'demosaic_ultra',
+    'upscale_anime_2x', 'upscale_cinema_1080p',
+})
+_AUTO_MUX_MODES = frozenset({'none', 'softsub', 'hardsub'})
+_AUTO_EXPORT_DESTS = frozenset({'none', 'gdrive', 'pikpak', 'both'})
+
+
 def validate_job(raw):
-    if not isinstance(raw, dict) or set(raw) - {'url', 'resolution', 'max_workers', 'speed_limit_mib', 'organize_by_actress', 'subtitle_mode'}:
+    allowed = {
+        'url', 'resolution', 'max_workers', 'speed_limit_mib', 'organize_by_actress',
+        'subtitle_mode', 'auto_enhance', 'auto_mux', 'auto_export', 'delete_after_export',
+    }
+    if not isinstance(raw, dict) or set(raw) - allowed:
         raise ValueError('Unknown job settings')
     url = raw.get('url')
     if not isinstance(url, str) or not 1 <= len(url) <= 2048 or any(ord(c) < 33 for c in url):
@@ -92,17 +104,29 @@ def validate_job(raw):
     limit = raw.get('speed_limit_mib', 0)
     organize = raw.get('organize_by_actress', False)
     subtitle_mode = raw.get('subtitle_mode', 'none')
+    auto_enhance = raw.get('auto_enhance', 'none')
+    auto_mux = raw.get('auto_mux', 'none')
+    auto_export = raw.get('auto_export', 'none')
+    delete_after_export = raw.get('delete_after_export', False)
     if (not isinstance(resolution, str) or resolution not in QUALITIES
             or type(workers) is not int or not 1 <= workers <= 16
             or type(limit) not in (float, int) or not 0 <= limit <= 1024
             or not math.isfinite(limit)
             or type(organize) is not bool
             or not isinstance(subtitle_mode, str)
-            or subtitle_mode not in {'none', 'ja', 'en', 'zh', 'th', 'all'}):
+            or subtitle_mode not in {'none', 'ja', 'en', 'zh', 'th', 'all'}
+            or not isinstance(auto_enhance, str) or auto_enhance not in _AUTO_ENHANCE_MODES
+            or not isinstance(auto_mux, str) or auto_mux not in _AUTO_MUX_MODES
+            or not isinstance(auto_export, str) or auto_export not in _AUTO_EXPORT_DESTS
+            or type(delete_after_export) is not bool):
         raise ValueError('Invalid quality, worker count or speed limit')
     return {'url': url, 'resolution': resolution, 'max_workers': workers,
             'speed_limit_mib': float(limit), 'organize_by_actress': organize,
-            'subtitle_mode': subtitle_mode}
+            'subtitle_mode': subtitle_mode,
+            'auto_enhance': auto_enhance,
+            'auto_mux': auto_mux,
+            'auto_export': auto_export,
+            'delete_after_export': delete_after_export}
 
 
 def run_download(job, root, cancel, progress):
@@ -140,6 +164,13 @@ def run_download(job, root, cancel, progress):
         if cancel.is_set():
             return False
         ok = bool(site.start_download()) and not cancel.is_set()
+        if ok:
+            video_path = site._get_video_savename()
+            try:
+                rel_out = Path(video_path).resolve().relative_to(Path(root).resolve()).as_posix()
+                progress(100, 100, 0, f'output:{rel_out}')
+            except ValueError:
+                pass
         subtitle_mode = job.get('subtitle_mode', 'none')
         if ok and subtitle_mode != 'none':
             from uav_downloader.subtitles import engine as subtitle_engine
@@ -162,7 +193,7 @@ def run_download(job, root, cancel, progress):
 
 
 class QueueManager:
-    def __init__(self, root, state_dir, runner=None, autostart=True, retry_delays=None):
+    def __init__(self, root, state_dir, runner=None, autostart=True, retry_delays=None, on_job_complete=None):
         self.root = Path(root).resolve()
         self.state_dir = Path(state_dir).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -171,6 +202,7 @@ class QueueManager:
         self._condition = threading.Condition(threading.RLock())
         self._runner = runner or run_download
         self._retry_delays = tuple(retry_delays) if retry_delays is not None else _parse_retry_delays()
+        self._on_job_complete = on_job_complete
         self._jobs = []
         self._halted = False
         self._closed = False
@@ -337,6 +369,9 @@ class QueueManager:
 
     def _progress(self, job, done, total, speed, unit):
         with self._condition:
+            if isinstance(unit, str) and unit.startswith('output:'):
+                job['output_path'] = unit[7:]
+                return
             values = (done, total, speed)
             if all(type(value) in (int, float) and math.isfinite(value) and value >= 0
                    for value in values):
@@ -444,6 +479,13 @@ class QueueManager:
                         job.get('url', ''),
                         detail=extra if final_status == 'completed' else detail,
                     )
+                cb = self._on_job_complete
+                job_snap = copy.deepcopy(job) if (cb is not None and final_status == 'completed') else None
+            if job_snap is not None and cb is not None:
+                try:
+                    cb(job_snap)
+                except Exception:
+                    pass
 
     def close(self):
         with self._condition:
