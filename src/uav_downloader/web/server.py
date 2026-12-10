@@ -4,6 +4,7 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
+import os
 import re
 import secrets
 import threading
@@ -29,6 +30,7 @@ from .library import (
     srt_to_vtt,
     transform_subtitle_file,
 )
+from . import auth as auth_mod
 from . import converter as converter_mod
 from . import enhance as enhance_mod
 from . import filemanager as filemanager_mod
@@ -79,9 +81,20 @@ class BoundedServer(ThreadingHTTPServer):
             self.slots.release()
 
 
-def make_server(host, port, token, queue, allowed_hosts=None):
-    digest = hashlib.sha256(validate_token(token).encode()).digest()
+def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, password=None):
+    valid_token = validate_token(token) if token is not None else None
+    valid_password = auth_mod.validate_password(password) if password is not None else None
+    if valid_token is None and valid_password is None:
+        raise ValueError('Either UAV_WEB_PASSWORD (Basic Auth) or UAV_WEB_TOKEN must be configured')
     state_dir = getattr(queue, 'state_dir', queue.root)
+    started_at = time.monotonic()
+    auth_store = auth_mod.AuthStore(
+        state_dir,
+        default_username=username or os.environ.get('UAV_WEB_USER') or 'admin',
+        default_password=valid_password or os.environ.get('UAV_WEB_PASSWORD') or None,
+        legacy_token=valid_token,
+    )
+    admin_runtime = auth_mod.AdminRuntimeSettings(state_dir)
     notifier = notify_mod.WebhookNotifier(state_dir)
     history_log = history_mod.HistoryLog(state_dir)
     task_store = task_store_mod.TaskStore(state_dir)
@@ -225,7 +238,7 @@ def make_server(host, port, token, queue, allowed_hosts=None):
         def log_message(self, *_args):
             pass  # Never log Authorization, attacker-controlled paths or token query strings.
 
-        def _send(self, status, payload, kind='application/json; charset=utf-8'):
+        def _send(self, status, payload, kind='application/json; charset=utf-8', extra_headers=None):
             if isinstance(payload, (dict, list)):
                 payload = json.dumps(payload, ensure_ascii=True).encode()
             elif isinstance(payload, str):
@@ -241,6 +254,9 @@ def make_server(host, port, token, queue, allowed_hosts=None):
                 "default-src 'self'; script-src 'self'; style-src 'self'; "
                 "connect-src 'self'; img-src 'self'; frame-ancestors 'none'; "
                 "base-uri 'none'; form-action 'none'; object-src 'none'")
+            if extra_headers:
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, hv)
             self.end_headers()
             self.wfile.write(payload)
 
@@ -268,10 +284,14 @@ def make_server(host, port, token, queue, allowed_hosts=None):
         def _auth(self):
             values = self.headers.get_all('Authorization', [])
             value = values[0] if len(values) == 1 else ''
-            supplied = value[7:] if value.startswith('Bearer ') else ''
-            if not hmac.compare_digest(hashlib.sha256(supplied.encode()).digest(), digest):
-                self._send(401, {'error': 'Authentication required'})
+            ok, authed_user = auth_store.verify_header(value)
+            if not ok:
+                hdrs = None
+                if self.headers.get('X-Requested-With') != 'fetch':
+                    hdrs = {'WWW-Authenticate': 'Basic realm="UAV Admin", charset="UTF-8"'}
+                self._send(401, {'error': 'Authentication required'}, extra_headers=hdrs)
                 return False
+            self._authed_user = authed_user
             return True
 
         def _send_file(self, path):
@@ -367,6 +387,13 @@ def make_server(host, port, token, queue, allowed_hosts=None):
             elif self.path == '/api/notify/config':
                 if self._auth():
                     self._send(200, notifier.get_public_config())
+            elif self.path == '/api/admin/info':
+                if self._auth():
+                    self._send(200, {
+                        **auth_store.status(),
+                        'uptime_seconds': int(time.monotonic() - started_at),
+                        'settings': admin_runtime.snapshot(),
+                    })
             elif self.path == '/api/history':
                 if self._auth():
                     self._send(200, {
@@ -845,6 +872,23 @@ def make_server(host, port, token, queue, allowed_hosts=None):
                 elif self.path == '/api/notify/config':
                     cfg = notifier.update(data)
                     self._send(200, cfg)
+                    return
+                elif self.path == '/api/admin/credentials':
+                    allowed_cred = {'current_password', 'new_username', 'new_password'}
+                    if not set(data) <= allowed_cred or 'current_password' not in data:
+                        raise ValueError('Expected current_password and new_username/new_password')
+                    res = auth_store.update_credentials(
+                        current_password=data.get('current_password', ''),
+                        new_username=data.get('new_username'),
+                        new_password=data.get('new_password'),
+                    )
+                    history_log.record('admin', 'completed', res['username'], detail='Updated admin Basic Auth credentials')
+                    self._send(200, res)
+                    return
+                elif self.path == '/api/admin/runtime':
+                    updated = admin_runtime.update(data)
+                    history_log.record('admin', 'completed', 'runtime settings', detail='Updated admin runtime settings')
+                    self._send(200, {'settings': updated})
                     return
                 elif self.path == '/api/notify/test':
                     if data:

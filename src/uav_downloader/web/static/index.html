@@ -1,14 +1,15 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>UAV Downloader Web</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
+<title>UAV Downloader Web — Admin</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
 <body><main><div class="app-window"><header><div class="brand"><span class="mac-dots" aria-hidden="true"><i></i><i></i><i></i></span><img class="brand-icon" src="/favicon.svg" alt="" width="32" height="32"><div><h1>UAV Downloader</h1>
-<p id="brand-sub">Media Queue &amp; Studio</p></div></div>
+<p id="brand-sub">Admin Console &amp; Media Studio</p></div></div>
 <nav id="nav-tabs" class="tabs" aria-label="Workspace tabs" hidden>
 <button id="tab-downloads" class="tab active icon-btn" type="button"><span>Downloads</span><span id="dl-badge" class="nav-badge" hidden>0</span></button>
 <button id="tab-library" class="tab icon-btn" type="button"><span>Library</span></button>
 <button id="tab-pikpak" class="tab icon-btn" type="button"><span>PikPak</span></button>
 <button id="tab-files" class="tab icon-btn" type="button"><span>Files</span></button>
 <button id="tab-history" class="tab icon-btn" type="button"><span>History</span></button>
+<button id="tab-admin" class="tab icon-btn" type="button"><span>Admin</span></button>
 </nav>
 <div class="header-right">
 <div id="sys-gauge" class="sys-gauge" hidden aria-live="polite">
@@ -16,48 +17,17 @@
 <span class="g-pill">RAM <b id="g-ram-val">--</b></span><div id="g-ram-fill" hidden></div>
 <span class="g-disk" id="g-disk-val">-- free</span>
 </div>
+<span id="admin-user-pill" class="user-pill" hidden>admin</span>
 <button id="notify-btn" class="icon-btn" type="button" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg><span>Settings</span></button>
-<button id="disconnect" class="icon-btn" type="button" hidden title="Disconnect"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg></button>
+<button id="disconnect" class="icon-btn" type="button" hidden title="Sign out"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg></button>
 </div></header>
-<section id="notify-panel" hidden>
-<div class="section-head"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M4.9 4.9l2.1 2.1m10 10 2.1 2.1M2 12h3m14 0h3M4.9 19.1 7 17m10-10 2.1-2.1"/></svg><span>Settings — AI Keys &amp; Notifications</span></h2><button id="notify-close" type="button">Done</button></div>
-<p class="meta settings-sub">Configure API keys once for all tabs. Keys are stored on the server with chmod 600 and never shown in plain text.</p>
-<div class="settings-grid">
-<div class="settings-card">
-<div class="sc-head"><strong>1. Groq API (Whisper + LLM)</strong><span id="groq-status" class="meta">Not configured</span></div>
-<label><span>Groq API Key (gsk_…)</span><input id="groq-key" type="password" autocomplete="off" placeholder="gsk_... (leave blank to keep)"></label>
-<label><span>Groq Whisper Model</span><select id="groq-model"><option value="whisper-large-v3-turbo">whisper-large-v3-turbo ($0.04/hr)</option><option value="whisper-large-v3">whisper-large-v3 ($0.111/hr)</option></select></label>
-<div class="actions"><button id="groq-save" class="primary" type="button">Save Groq</button><button id="groq-clear" type="button">Clear Key</button></div>
-</div>
-<div class="settings-card">
-<div class="sc-head"><strong>2. AI Subtitle Translator</strong><span id="tx-status" class="meta">Local</span></div>
-<label><span>Default Translator</span><select id="tx-provider"><option value="local">Local Translator (Free)</option><option value="openai">OpenAI GPT-4o-mini (~$0.03/film)</option><option value="groq">Groq LLM (reuses Groq key)</option></select></label>
-<label><span>OpenAI API Key (sk-…, optional)</span><input id="tx-openai-key" type="password" autocomplete="off" placeholder="sk-... (leave blank to keep)"></label>
-<div class="sc-pair">
-<label><span>OpenAI Model</span><select id="tx-openai-model"><option value="gpt-4o-mini">gpt-4o-mini</option><option value="gpt-4.1-mini">gpt-4.1-mini</option><option value="gpt-4o">gpt-4o</option></select></label>
-<label><span>Groq LLM Model</span><select id="tx-groq-model"><option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile</option><option value="qwen/qwen3-32b">qwen/qwen3-32b</option><option value="llama-3.1-8b-instant">llama-3.1-8b-instant</option></select></label>
-</div>
-<div class="actions"><button id="tx-save" class="primary" type="button">Save Translator</button><button id="tx-clear-openai" type="button">Clear OpenAI Key</button></div>
-</div>
-<div class="settings-card">
-<div class="sc-head"><strong>3. Webhook Alerts</strong><label class="toggle toggle-inline"><input id="nt-enabled" type="checkbox"><span>Enabled</span></label></div>
-<label><span>Discord Webhook URL</span><input id="nt-discord" type="url" placeholder="https://discord.com/api/webhooks/..."></label>
-<label><span>Generic HTTPS Webhook (optional)</span><input id="nt-generic" type="url" placeholder="https://example.com/hook"></label>
-<div class="sc-pair">
-<label><span>Telegram Bot Token</span><input id="nt-tg-tok" type="password" autocomplete="off" placeholder="123456:ABC..."></label>
-<label><span>Telegram Chat ID</span><input id="nt-tg-chat" type="text" placeholder="-1001234567890"></label>
-</div>
-<div class="actions"><button id="nt-save" class="primary" type="button">Save Alerts</button><button id="nt-test" type="button">Send Test</button><span id="nt-status" class="meta"></span></div>
-</div>
-</div>
-<div class="cleanup-bar">
-<div><strong>Storage &amp; Temp Cleanup</strong> <span id="cleanup-status" class="meta">Scan for orphaned de-mosaic checkpoints and .part files.</span></div>
-<div class="actions"><button id="cleanup-scan" type="button">Scan Temp Files</button><button id="cleanup-run" class="danger" type="button">Clean Temp Files</button></div>
-</div>
-</section>
-<section id="auth"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4"/></svg><span>Connect to your queue</span></h2>
-<p>Enter your access token. It stays saved in this browser for 365 days (1 year); click Disconnect anytime to clear it.</p>
-<label for="token">Access token</label><div class="row"><input id="token" type="password" autocomplete="off" spellcheck="false"><button id="connect" class="primary icon-btn"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg><span>Connect</span></button></div></section>
+<section id="auth"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4"/></svg><span>Admin Sign In</span></h2>
+<p>Sign in with HTTP Basic Auth (Username &amp; Password). Your session stays saved in this browser for 365 days; click Sign out anytime.</p>
+<div class="auth-form">
+<label for="auth-user"><span>Username</span><input id="auth-user" type="text" autocomplete="username" spellcheck="false" value="admin" placeholder="admin"></label>
+<label for="token"><span>Password</span><input id="token" type="password" autocomplete="current-password" spellcheck="false" placeholder="Enter admin password"></label>
+<div class="actions"><button id="connect" class="primary icon-btn" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg><span>Sign In</span></button></div>
+</div></section>
 <div id="app-shell" class="app-body" hidden>
 <div id="global-jobs" class="global-jobs" hidden aria-live="polite"></div>
 <div id="workspace">
@@ -218,11 +188,93 @@
 <p id="hist-stats" class="meta">Loading history…</p>
 <div class="hist-filters">
 <input id="hist-search" type="search" placeholder="Search filename, URL, or detail…">
-<select id="hist-kind"><option value="">All types</option><option value="download">Web Download</option><option value="pikpak">PikPak Pull</option><option value="upload">Browser Upload</option><option value="convert">Convert MP4</option><option value="subtitle">AI Subtitle</option><option value="enhance">AI Enhance</option><option value="export">Cloud Export</option><option value="cleanup">Temp Cleanup</option></select>
+<select id="hist-kind"><option value="">All types</option><option value="download">Web Download</option><option value="pikpak">PikPak Pull</option><option value="upload">Browser Upload</option><option value="convert">Convert MP4</option><option value="subtitle">AI Subtitle</option><option value="enhance">AI Enhance</option><option value="export">Cloud Export</option><option value="cleanup">Temp Cleanup</option><option value="admin">Admin</option></select>
 <select id="hist-status"><option value="">All statuses</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select>
 </div>
 <div id="hist-list"></div>
 </section>
+</div>
+<div id="admin-view" hidden>
+<div class="admin-layout">
+<aside class="admin-sidebar" aria-label="Admin Settings Menu">
+<div class="admin-side-head"><strong>Admin Settings</strong><span id="admin-side-user" class="meta">admin · Basic Auth</span></div>
+<nav class="admin-nav">
+<button id="am-overview" class="admin-nav-btn active" type="button">Overview &amp; Storage</button>
+<button id="am-account" class="admin-nav-btn" type="button">Account &amp; Basic Auth</button>
+<button id="am-ai" class="admin-nav-btn" type="button">AI &amp; Subtitles</button>
+<button id="am-alerts" class="admin-nav-btn" type="button">Alerts &amp; Webhooks</button>
+<button id="am-network" class="admin-nav-btn" type="button">Network &amp; Downloads</button>
+</nav>
+</aside>
+<div class="admin-content">
+<section id="admin-pane-overview">
+<div class="section-head"><h2>Admin Overview &amp; Storage</h2><button id="admin-refresh" type="button">Refresh</button></div>
+<div class="admin-stats-grid">
+<div class="admin-stat-box"><span class="meta">Signed-in Admin</span><strong id="ad-stat-user">admin</strong></div>
+<div class="admin-stat-box"><span class="meta">Authentication</span><strong id="ad-stat-auth">HTTP Basic Auth</strong></div>
+<div class="admin-stat-box"><span class="meta">Server Uptime</span><strong id="ad-stat-uptime">--</strong></div>
+<div class="admin-stat-box"><span class="meta">Disk Free</span><strong id="ad-stat-disk">--</strong></div>
+</div>
+<div class="cleanup-bar">
+<div><strong>Storage &amp; Temp Cleanup</strong> <span id="cleanup-status" class="meta">Scan for orphaned de-mosaic checkpoints and .part files.</span></div>
+<div class="actions"><button id="cleanup-scan" type="button">Scan Temp Files</button><button id="cleanup-run" class="danger" type="button">Clean Temp Files</button></div>
+</div>
+</section>
+<section id="admin-pane-account" hidden>
+<div class="section-head"><h2>Account &amp; Basic Auth</h2><span id="ad-cred-status" class="meta">PBKDF2-SHA256 · chmod 600</span></div>
+<p class="meta settings-sub">Change your Admin username or password. Credentials are stored hashed on the server in state/auth.json.</p>
+<div class="admin-form-grid">
+<label><span>Current Password</span><input id="ad-cur-pass" type="password" autocomplete="current-password" placeholder="Required to save changes"></label>
+<label><span>Admin Username</span><input id="ad-new-user" type="text" autocomplete="username" placeholder="admin"></label>
+<label><span>New Password (min 8 chars, optional)</span><input id="ad-new-pass" type="password" autocomplete="new-password" placeholder="Leave blank to keep current password"></label>
+<label><span>Confirm New Password</span><input id="ad-new-pass2" type="password" autocomplete="new-password" placeholder="Repeat new password"></label>
+</div>
+<div class="actions mt-12"><button id="ad-cred-save" class="primary" type="button">Save Credentials</button></div>
+</section>
+<section id="admin-pane-ai" hidden>
+<div class="section-head"><h2>AI Keys &amp; Subtitle Translator</h2><span class="meta">Stored with chmod 600</span></div>
+<div class="settings-grid admin-grid-2">
+<div class="settings-card">
+<div class="sc-head"><strong>1. Groq API (Whisper + LLM)</strong><span id="groq-status" class="meta">Not configured</span></div>
+<label><span>Groq API Key (gsk_…)</span><input id="groq-key" type="password" autocomplete="off" placeholder="gsk_... (leave blank to keep)"></label>
+<label><span>Groq Whisper Model</span><select id="groq-model"><option value="whisper-large-v3-turbo">whisper-large-v3-turbo ($0.04/hr)</option><option value="whisper-large-v3">whisper-large-v3 ($0.111/hr)</option></select></label>
+<div class="actions"><button id="groq-save" class="primary" type="button">Save Groq</button><button id="groq-clear" type="button">Clear Key</button></div>
+</div>
+<div class="settings-card">
+<div class="sc-head"><strong>2. AI Subtitle Translator</strong><span id="tx-status" class="meta">Local</span></div>
+<label><span>Default Translator</span><select id="tx-provider"><option value="local">Local Translator (Free)</option><option value="openai">OpenAI GPT-4o-mini (~$0.03/film)</option><option value="groq">Groq LLM (reuses Groq key)</option></select></label>
+<label><span>OpenAI API Key (sk-…, optional)</span><input id="tx-openai-key" type="password" autocomplete="off" placeholder="sk-... (leave blank to keep)"></label>
+<div class="sc-pair">
+<label><span>OpenAI Model</span><select id="tx-openai-model"><option value="gpt-4o-mini">gpt-4o-mini</option><option value="gpt-4.1-mini">gpt-4.1-mini</option><option value="gpt-4o">gpt-4o</option></select></label>
+<label><span>Groq LLM Model</span><select id="tx-groq-model"><option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile</option><option value="qwen/qwen3-32b">qwen/qwen3-32b</option><option value="llama-3.1-8b-instant">llama-3.1-8b-instant</option></select></label>
+</div>
+<div class="actions"><button id="tx-save" class="primary" type="button">Save Translator</button><button id="tx-clear-openai" type="button">Clear OpenAI Key</button></div>
+</div>
+</div>
+</section>
+<section id="admin-pane-alerts" hidden>
+<div class="section-head"><h2>Webhook Alerts</h2><label class="toggle toggle-inline"><input id="nt-enabled" type="checkbox"><span>Enabled</span></label></div>
+<div class="admin-form-grid">
+<label><span>Discord Webhook URL</span><input id="nt-discord" type="url" placeholder="https://discord.com/api/webhooks/..."></label>
+<label><span>Generic HTTPS Webhook (optional)</span><input id="nt-generic" type="url" placeholder="https://example.com/hook"></label>
+<label><span>Telegram Bot Token</span><input id="nt-tg-tok" type="password" autocomplete="off" placeholder="123456:ABC..."></label>
+<label><span>Telegram Chat ID</span><input id="nt-tg-chat" type="text" placeholder="-1001234567890"></label>
+</div>
+<div class="actions mt-12"><button id="nt-save" class="primary" type="button">Save Alerts</button><button id="nt-test" type="button">Send Test</button><span id="nt-status" class="meta"></span></div>
+</section>
+<section id="admin-pane-network" hidden>
+<div class="section-head"><h2>Network, Proxies &amp; Download Rules</h2><span class="meta">Applied live without restart</span></div>
+<div class="admin-form-grid">
+<label><span>123AV Proxy (e.g. Cloudflare WARP)</span><input id="ad-proxy-123av" type="text" placeholder="socks5h://127.0.0.1:40000"></label>
+<label><span>SupJav Proxy (optional)</span><input id="ad-proxy-supjav" type="text" placeholder="socks5h://127.0.0.1:40000"></label>
+<label><span>Disk Warning Threshold (Free GB)</span><input id="ad-disk-gb" type="number" min="1" max="500" value="15"></label>
+<label><span>Disk Warning Threshold (Used %)</span><input id="ad-disk-pct" type="number" min="50" max="99" value="85"></label>
+</div>
+<label class="toggle toggle-step"><input id="ad-missav-skip" type="checkbox"><span>MissAV Skip Dead Segments (merge playable parts when Alibaba OSS returns 403)</span></label>
+<div class="actions mt-12"><button id="ad-runtime-save" class="primary" type="button">Save Network &amp; Rules</button></div>
+</section>
+</div>
+</div>
 </div>
 </div>
 </div>

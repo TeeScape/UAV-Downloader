@@ -3,13 +3,21 @@ import os
 import signal
 import threading
 
+from .auth import validate_password, validate_username
 from .queue import QueueManager
 from .server import make_server, validate_token
 
 
 def main():
-    # Validate the secret before creating state or opening a listener.
-    token = validate_token(os.environ.get('UAV_WEB_TOKEN'))
+    # Validate credentials before creating state or opening a listener.
+    raw_user = os.environ.get('UAV_WEB_USER', 'admin')
+    raw_pass = os.environ.get('UAV_WEB_PASSWORD')
+    raw_token = os.environ.get('UAV_WEB_TOKEN')
+    username = validate_username(raw_user)
+    password = validate_password(raw_pass) if raw_pass else None
+    token = validate_token(raw_token) if raw_token else None
+    if password is None and token is None:
+        raise ValueError('Set UAV_WEB_PASSWORD (Basic Auth) or UAV_WEB_TOKEN before starting')
     host = os.environ.get('UAV_WEB_HOST', '127.0.0.1')
     port = int(os.environ.get('UAV_WEB_PORT', '8765'))
     if not 1 <= port <= 65535:
@@ -19,13 +27,13 @@ def main():
     queue = QueueManager(os.environ.get('DOWNLOAD_DIR', '/downloads'),
                          os.environ.get('UAV_WEB_STATE_DIR', '/state'), autostart=False)
     try:
-        server = make_server(host, port, token, queue, hosts)
+        server = make_server(host, port, token, queue, hosts, username=username, password=password)
         def shutdown(*_args):
             threading.Thread(target=server.shutdown, daemon=True).start()
         for signum in (signal.SIGINT, signal.SIGTERM):
             signal.signal(signum, shutdown)
         queue.start()
-        print('UAV Downloader Web ready. Authentication required; keep behind VPN/TLS.', flush=True)
+        print(f'UAV Downloader Admin Web ready (Basic Auth user: {username}). Keep behind VPN/TLS.', flush=True)
         try:
             server.serve_forever(poll_interval=.25)
         finally:

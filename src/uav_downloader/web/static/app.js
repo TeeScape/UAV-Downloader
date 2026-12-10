@@ -1,13 +1,30 @@
 "use strict";
-let token = "", timer = null, libTimer = null, ppTimer = null, sysTimer = null, activeTab = "downloads", busy = false;
+let token = "", authUser = "admin", activeAdminSec = "overview", timer = null, libTimer = null, ppTimer = null, sysTimer = null, activeTab = "downloads", busy = false;
 let lastView = null, session = 0, readSeq = 0, libData = null, editingSubPath = "", subEditorDirty = false, histData = [], wmDragging = false;
 let fmPath = "", fmData = null, fmEditingPath = "";
 let ppPath = [{id:"", name:"PikPak"}], ppItems = [], ppNext = "", ppTask = {status:"idle"}, ppConvTask = {status:"idle"}, ppExpTask = {status:"idle"};
 const libSelected = new Set(), ppSelected = new Set(), fmSelected = new Set(), openStudios = new Set(), studioTabs = new Map(), wmState = new Map();
-const AUTH_KEY = "uav_web_auth_v1", AUTH_TTL_MS = 365 * 24 * 60 * 60 * 1000;
-function saveToken(value) { try { localStorage.setItem(AUTH_KEY, JSON.stringify({ token: value, expiresAt: Date.now() + AUTH_TTL_MS })); } catch (_) {} }
-function clearToken() { try { localStorage.removeItem(AUTH_KEY); } catch (_) {} }
-function loadToken() { try { const raw = JSON.parse(localStorage.getItem(AUTH_KEY) || "null"); if (raw && typeof raw.token === "string" && raw.token && Number(raw.expiresAt) > Date.now()) return raw.token; clearToken(); } catch (_) { clearToken(); } return ""; }
+const AUTH_KEY = "uav_web_basic_v1", AUTH_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+function toBase64Utf8(str) {
+  const utf8 = unescape(encodeURIComponent(String(str || "")));
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let out = "", i = 0;
+  while (i < utf8.length) {
+    const c1 = utf8.charCodeAt(i++);
+    const c2 = i < utf8.length ? utf8.charCodeAt(i++) : NaN;
+    const c3 = i < utf8.length ? utf8.charCodeAt(i++) : NaN;
+    const e1 = c1 >> 2;
+    const e2 = ((c1 & 3) << 4) | (isNaN(c2) ? 0 : (c2 >> 4));
+    const e3 = isNaN(c2) ? 64 : (((c2 & 15) << 2) | (isNaN(c3) ? 0 : (c3 >> 6)));
+    const e4 = isNaN(c3) ? 64 : (c3 & 63);
+    out += chars.charAt(e1) + chars.charAt(e2) + (e3 === 64 ? "=" : chars.charAt(e3)) + (e4 === 64 ? "=" : chars.charAt(e4));
+  }
+  return out;
+}
+function authHeader() { return "Basic " + token; }
+function saveAuth(b64, user) { try { localStorage.setItem(AUTH_KEY, JSON.stringify({ basic: b64, user: user || "admin", expiresAt: Date.now() + AUTH_TTL_MS })); localStorage.removeItem("uav_web_auth_v1"); } catch (_) {} }
+function clearToken() { try { localStorage.removeItem(AUTH_KEY); localStorage.removeItem("uav_web_auth_v1"); } catch (_) {} }
+function loadAuth() { try { const raw = JSON.parse(localStorage.getItem(AUTH_KEY) || "null"); if (raw && typeof raw.basic === "string" && raw.basic && Number(raw.expiresAt) > Date.now()) return { basic: raw.basic, user: raw.user || "admin" }; clearToken(); } catch (_) { clearToken(); } return null; }
 const $ = id => document.getElementById(id);
 const labels = {pending:"Pending",running:"Running",cancelling:"Cancelling",completed:"Completed",failed:"Failed",cancelled:"Cancelled",interrupted:"Interrupted — retry"};
 let noticeTimer = null;
@@ -15,11 +32,11 @@ function notice(message, isOk) { clearTimeout(noticeTimer); const el = $("notice
 function fmtBytes(n) { const v = Number(n || 0); if (v >= 1073741824) return (v / 1073741824).toFixed(2) + " GB"; if (v >= 1048576) return (v / 1048576).toFixed(1) + " MB"; if (v >= 1024) return (v / 1024).toFixed(1) + " KB"; return v + " B"; }
 function fmtTime(ts) { return ts ? new Date(ts * 1000).toLocaleString() : ""; }
 function fmtSecShort(sec) { const s = Math.max(0, Math.floor(Number(sec || 0))); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60; const pad = n => String(n).padStart(2, "0"); return h ? h + ":" + pad(m) + ":" + pad(r) : pad(m) + ":" + pad(r); }
-function disconnect() { session++; readSeq++; lastView=null; libData=null; histData=[]; fmPath=""; fmData=null; fmEditingPath=""; editingSubPath=""; wmDragging=false; libSelected.clear(); ppSelected.clear(); fmSelected.clear(); openStudios.clear(); studioTabs.clear(); wmState.clear(); ppPath=[{id:"",name:"PikPak"}]; ppItems=[]; ppNext=""; busy=false; token=""; clearToken(); $("token").value=""; clearTimeout(timer); clearTimeout(libTimer); clearTimeout(ppTimer); clearTimeout(sysTimer); $("connect").disabled=false; $("app-shell").hidden=true; if($("nav-tabs"))$("nav-tabs").hidden=true; $("disconnect").hidden=true; if($("notify-btn"))$("notify-btn").hidden=true; if($("notify-panel"))$("notify-panel").hidden=true; if($("global-jobs")){$("global-jobs").hidden=true;$("global-jobs").replaceChildren();} $("sys-gauge").hidden=true; $("auth").hidden=false; $("jobs").replaceChildren(); $("lib-list").replaceChildren(); $("pp-list").replaceChildren(); if($("fm-list"))$("fm-list").replaceChildren(); if($("fm-editor"))$("fm-editor").hidden=true; if($("hist-list"))$("hist-list").replaceChildren(); $("lib-editor").hidden=true; closeVideoPlayer(); closeFmPlayer(); }
+function disconnect() { session++; readSeq++; lastView=null; libData=null; histData=[]; fmPath=""; fmData=null; fmEditingPath=""; editingSubPath=""; wmDragging=false; libSelected.clear(); ppSelected.clear(); fmSelected.clear(); openStudios.clear(); studioTabs.clear(); wmState.clear(); ppPath=[{id:"",name:"PikPak"}]; ppItems=[]; ppNext=""; busy=false; token=""; clearToken(); $("token").value=""; clearTimeout(timer); clearTimeout(libTimer); clearTimeout(ppTimer); clearTimeout(sysTimer); $("connect").disabled=false; $("app-shell").hidden=true; if($("nav-tabs"))$("nav-tabs").hidden=true; $("disconnect").hidden=true; if($("notify-btn"))$("notify-btn").hidden=true; if($("admin-user-pill"))$("admin-user-pill").hidden=true; if($("admin-view"))$("admin-view").hidden=true; if($("global-jobs")){$("global-jobs").hidden=true;$("global-jobs").replaceChildren();} $("sys-gauge").hidden=true; $("auth").hidden=false; $("jobs").replaceChildren(); $("lib-list").replaceChildren(); $("pp-list").replaceChildren(); if($("fm-list"))$("fm-list").replaceChildren(); if($("fm-editor"))$("fm-editor").hidden=true; if($("hist-list"))$("hist-list").replaceChildren(); $("lib-editor").hidden=true; closeVideoPlayer(); closeFmPlayer(); }
 async function api(path, body) {
   const requestSession=session;
-  const response = await fetch(path, {method:body === undefined ? "GET" : "POST", cache:"no-store", credentials:"omit", headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"}, body:body === undefined ? undefined : JSON.stringify(body)});
-  if (response.status === 401) { if(session===requestSession){disconnect();notice("Token is invalid or expired");} throw new Error("Unauthorized"); }
+  const response = await fetch(path, {method:body === undefined ? "GET" : "POST", cache:"no-store", credentials:"omit", headers:{"Authorization":authHeader(),"X-Requested-With":"fetch","Content-Type":"application/json"}, body:body === undefined ? undefined : JSON.stringify(body)});
+  if (response.status === 401) { if(session===requestSession){disconnect();notice("Invalid username or password");} throw new Error("Unauthorized"); }
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "Request failed");
   return data;
@@ -27,8 +44,8 @@ async function api(path, body) {
 async function downloadFile(relPath, filename) {
   try {
     notice("Preparing download: " + filename + "…");
-    const response = await fetch("/api/library/download", {method:"POST", cache:"no-store", credentials:"omit", headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"}, body:JSON.stringify({path:relPath})});
-    if (response.status === 401) { disconnect(); notice("Token is invalid or expired"); return; }
+    const response = await fetch("/api/library/download", {method:"POST", cache:"no-store", credentials:"omit", headers:{"Authorization":authHeader(),"X-Requested-With":"fetch","Content-Type":"application/json"}, body:JSON.stringify({path:relPath})});
+    if (response.status === 401) { disconnect(); notice("Invalid username or password"); return; }
     if (!response.ok) { const err = await response.json().catch(()=>({})); throw new Error(err.error || "Download failed"); }
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
@@ -39,6 +56,45 @@ async function downloadFile(relPath, filename) {
   } catch (error) { notice(error.message); }
 }
 function node(tag, text, className) {const element=document.createElement(tag); if(text !== undefined)element.textContent=text;if(className)element.className=className;return element;}
+function switchAdminSection(sec) {
+  activeAdminSec = sec;
+  for (const k of ["overview", "account", "ai", "alerts", "network"]) {
+    if ($("am-" + k)) $("am-" + k).classList.toggle("active", k === sec);
+    if ($("admin-pane-" + k)) $("admin-pane-" + k).hidden = k !== sec;
+  }
+}
+async function refreshAdmin() {
+  if (!token) return;
+  try {
+    const reqs = [api("/api/admin/info"), api("/api/notify/config"), api("/api/system")];
+    if (!libData) reqs.push(api("/api/library").catch(() => null));
+    const [info, cfg, sys, lib] = await Promise.all(reqs);
+    if (lib) libData = lib;
+    syncSettingsUI(libData && libData.subtitle_capabilities);
+    authUser = (info && info.username) || authUser || "admin";
+    if ($("admin-user-pill")) $("admin-user-pill").textContent = authUser;
+    if ($("admin-side-user")) $("admin-side-user").textContent = authUser + " · Basic Auth";
+    if ($("ad-stat-user")) $("ad-stat-user").textContent = authUser;
+    if ($("ad-stat-auth")) $("ad-stat-auth").textContent = info.has_custom_credentials ? "Basic Auth (Custom)" : "Basic Auth (Default)";
+    if ($("ad-stat-uptime")) $("ad-stat-uptime").textContent = fmtSecShort(info.uptime_seconds || 0);
+    if ($("ad-stat-disk") && sys) $("ad-stat-disk").textContent = fmtBytes(sys.disk_free || 0) + " (" + Number(sys.disk_used_pct || 0).toFixed(0) + "% used)";
+    if ($("ad-new-user")) $("ad-new-user").value = authUser;
+    const st = (info && info.settings) || {};
+    if ($("ad-proxy-123av")) $("ad-proxy-123av").value = st.proxy_123av || "";
+    if ($("ad-proxy-supjav")) $("ad-proxy-supjav").value = st.proxy_supjav || "";
+    if ($("ad-disk-gb")) $("ad-disk-gb").value = st.disk_warn_gb || 15;
+    if ($("ad-disk-pct")) $("ad-disk-pct").value = st.disk_warn_pct || 85;
+    if ($("ad-missav-skip")) $("ad-missav-skip").checked = !!st.missav_skip_dead;
+    if (cfg) {
+      if ($("nt-enabled")) $("nt-enabled").checked = !!cfg.enabled;
+      if ($("nt-discord")) $("nt-discord").value = cfg.discord_url || "";
+      if ($("nt-generic")) $("nt-generic").value = cfg.generic_url || "";
+      if ($("nt-tg-chat")) $("nt-tg-chat").value = cfg.telegram_chat_id || "";
+      if ($("nt-tg-tok")) $("nt-tg-tok").value = "";
+      if ($("nt-status")) $("nt-status").textContent = cfg.telegram_configured ? "Telegram token saved." : "";
+    }
+  } catch (e) { notice(e.message); }
+}
 function switchTab(tab) {
   activeTab = tab;
   $("tab-downloads").classList.toggle("active", tab === "downloads");
@@ -46,16 +102,19 @@ function switchTab(tab) {
   if ($("tab-files")) $("tab-files").classList.toggle("active", tab === "files");
   $("tab-pikpak").classList.toggle("active", tab === "pikpak");
   if ($("tab-history")) $("tab-history").classList.toggle("active", tab === "history");
+  if ($("tab-admin")) $("tab-admin").classList.toggle("active", tab === "admin");
   $("workspace").hidden = tab !== "downloads";
   $("library-view").hidden = tab !== "library";
   if ($("files-view")) $("files-view").hidden = tab !== "files";
   $("pikpak-view").hidden = tab !== "pikpak";
   if ($("history-view")) $("history-view").hidden = tab !== "history";
+  if ($("admin-view")) $("admin-view").hidden = tab !== "admin";
   if (tab === "library" && token) { if ($("global-jobs")) $("global-jobs").hidden = true; refreshLibrary(); }
   else if (token) refreshSystem();
   if (tab === "files" && token) loadFiles(fmPath);
   if (tab === "pikpak" && token) { refreshPikPakStatus(); loadPikPakFolder(ppPath[ppPath.length - 1].id, "", false); }
   if (tab === "history" && token) refreshHistory();
+  if (tab === "admin" && token) { switchAdminSection(activeAdminSec); refreshAdmin(); }
 }
 function render(data) {
   const view=JSON.stringify(data);
@@ -1096,16 +1155,47 @@ async function refreshSystem() {
 }
 async function refresh() { clearTimeout(timer);if(!token)return;const id=++readSeq;try{const data=await api("/api/queue");if(id===readSeq)render(data);}catch(error){if(id===readSeq)notice(error.message);}finally{if(token&&id===readSeq)timer=setTimeout(refresh,2000);}}
 async function action(path,body,okMessage) {if(busy)return false;const active=session;busy=true;try{await api(path,body);if(active===session){await refresh();notice(okMessage || "", !!okMessage);return true;}return false;}catch(error){if(active===session)notice(error.message);return false;}finally{if(active===session)busy=false;}}
-async function connectWithToken(candidate, silent) { if($("connect").disabled)return; const active=++session; $("connect").disabled=true; token=String(candidate||"").trim(); $("token").value=""; try{ const data=await api("/api/queue"); if(active!==session)return; saveToken(token); $("auth").hidden=true; $("app-shell").hidden=false; if($("nav-tabs"))$("nav-tabs").hidden=false; $("workspace").hidden=activeTab!=="downloads"; $("disconnect").hidden=false; if($("notify-btn"))$("notify-btn").hidden=false; notice(""); render(data); timer=setTimeout(refresh,2000); sysTimer=setTimeout(refreshSystem,200); }catch(error){ if(active===session){ disconnect(); if(!silent)notice(error.message); } }finally{ if(active===session)$("connect").disabled=false; } }
-$("connect").onclick=()=>connectWithToken($("token").value, false);
-{ const saved = loadToken(); if (saved) connectWithToken(saved, true); }
+async function connectWithBasic(user, pass, silent, preEncoded) {
+  if($("connect").disabled)return;
+  const active=++session;
+  $("connect").disabled=true;
+  const cleanUser=String(user||"admin").trim()||"admin";
+  authUser=cleanUser;
+  token=preEncoded ? String(preEncoded) : toBase64Utf8(cleanUser + ":" + String(pass||""));
+  $("token").value="";
+  try{
+    const data=await api("/api/queue");
+    if(active!==session)return;
+    saveAuth(token, cleanUser);
+    $("auth").hidden=true;
+    $("app-shell").hidden=false;
+    if($("nav-tabs"))$("nav-tabs").hidden=false;
+    $("workspace").hidden=activeTab!=="downloads";
+    if($("admin-view"))$("admin-view").hidden=activeTab!=="admin";
+    $("disconnect").hidden=false;
+    if($("notify-btn"))$("notify-btn").hidden=false;
+    if($("admin-user-pill")){$("admin-user-pill").textContent=cleanUser;$("admin-user-pill").hidden=false;}
+    notice("");
+    render(data);
+    timer=setTimeout(refresh,2000);
+    sysTimer=setTimeout(refreshSystem,200);
+  }catch(error){
+    if(active===session){ disconnect(); if(!silent)notice(error.message); }
+  }finally{
+    if(active===session)$("connect").disabled=false;
+  }
+}
+$("connect").onclick=()=>connectWithBasic(($("auth-user")?$("auth-user").value:"admin"), $("token").value, false, "");
+{ const saved = loadAuth(); if (saved) connectWithBasic(saved.user, "", true, saved.basic); }
 $("token").onkeydown=event=>{if(event.key==="Enter")$("connect").click();};
+if($("auth-user"))$("auth-user").onkeydown=event=>{if(event.key==="Enter")$("token").focus();};
 $("disconnect").onclick=disconnect;
 $("tab-downloads").onclick=()=>switchTab("downloads");
 $("tab-library").onclick=()=>switchTab("library");
 if ($("tab-files")) $("tab-files").onclick=()=>switchTab("files");
 $("tab-pikpak").onclick=()=>switchTab("pikpak");
 if ($("tab-history")) $("tab-history").onclick=()=>switchTab("history");
+if ($("tab-admin")) $("tab-admin").onclick=()=>switchTab("admin");
 function closeFmPlayer() {
   const box = $("fm-player"), vid = $("fm-video");
   if (vid) {
@@ -1140,8 +1230,8 @@ async function openFmPlayer(relPath) {
 async function downloadFmFile(relPath, filename) {
   try {
     notice("Preparing download: " + filename + "…", true);
-    const response = await fetch("/api/files/download", {method:"POST", cache:"no-store", credentials:"omit", headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"}, body:JSON.stringify({path:relPath})});
-    if (response.status === 401) { disconnect(); notice("Token is invalid or expired"); return; }
+    const response = await fetch("/api/files/download", {method:"POST", cache:"no-store", credentials:"omit", headers:{"Authorization":authHeader(),"X-Requested-With":"fetch","Content-Type":"application/json"}, body:JSON.stringify({path:relPath})});
+    if (response.status === 401) { disconnect(); notice("Invalid username or password"); return; }
     if (!response.ok) { const err = await response.json().catch(()=>({})); throw new Error(err.error || "Download failed"); }
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
@@ -1323,7 +1413,8 @@ if ($("fm-upload-btn") && $("fm-up-file")) {
     st.textContent = "Uploading " + file.name + " (" + fmtBytes(file.size) + ")…";
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/files/upload", true);
-    xhr.setRequestHeader("Authorization", "Bearer " + token);
+    xhr.setRequestHeader("Authorization", authHeader());
+    xhr.setRequestHeader("X-Requested-With", "fetch");
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
     xhr.setRequestHeader("X-Dir", encodeURIComponent(fmPath));
@@ -1639,7 +1730,8 @@ $("up-btn").onclick=()=>{
   status.textContent="Uploading " + file.name + " (" + fmtBytes(file.size) + ")…";
   const xhr=new XMLHttpRequest();
   xhr.open("POST","/api/library/upload",true);
-  xhr.setRequestHeader("Authorization","Bearer "+token);
+  xhr.setRequestHeader("Authorization",authHeader());
+  xhr.setRequestHeader("X-Requested-With","fetch");
   xhr.setRequestHeader("Content-Type","application/octet-stream");
   xhr.setRequestHeader("X-Filename",encodeURIComponent(file.name));
   xhr.setRequestHeader("X-Folder",encodeURIComponent($("up-folder").value.trim()));
@@ -1700,25 +1792,53 @@ if ($("lib-upload-toggle")) $("lib-upload-toggle").onclick = () => { const el = 
 if ($("up-close")) $("up-close").onclick = () => { if ($("upload-drawer")) $("upload-drawer").hidden = true; };
 if ($("lib-tips-toggle")) $("lib-tips-toggle").onclick = () => { const el = $("lib-tips-box"); if (el) el.hidden = !el.hidden; };
 if ($("lib-tips-close")) $("lib-tips-close").onclick = () => { if ($("lib-tips-box")) $("lib-tips-box").hidden = true; };
-if ($("notify-btn")) $("notify-btn").onclick = async () => {
-  const p = $("notify-panel"); if (!p) return;
-  if (!p.hidden) { p.hidden = true; return; }
+if ($("notify-btn")) $("notify-btn").onclick = () => { switchTab("admin"); };
+for (const k of ["overview", "account", "ai", "alerts", "network"]) {
+  if ($("am-" + k)) $("am-" + k).onclick = () => switchAdminSection(k);
+}
+if ($("admin-refresh")) $("admin-refresh").onclick = refreshAdmin;
+if ($("ad-cred-save")) $("ad-cred-save").onclick = async () => {
+  const cur = ($("ad-cur-pass") && $("ad-cur-pass").value) || "";
+  const nu = ($("ad-new-user") && $("ad-new-user").value || "").trim();
+  const np = ($("ad-new-pass") && $("ad-new-pass").value) || "";
+  const np2 = ($("ad-new-pass2") && $("ad-new-pass2").value) || "";
+  if (!cur) { notice("Enter your current password"); return; }
+  if (np && np !== np2) { notice("New password and confirmation do not match"); return; }
   try {
-    const reqs = [api("/api/notify/config")];
-    if (!libData) reqs.push(api("/api/library").catch(() => null));
-    const [cfg, lib] = await Promise.all(reqs);
-    if (lib) libData = lib;
-    syncSettingsUI(libData && libData.subtitle_capabilities);
-    if ($("nt-enabled")) $("nt-enabled").checked = !!cfg.enabled;
-    if ($("nt-discord")) $("nt-discord").value = cfg.discord_url || "";
-    if ($("nt-generic")) $("nt-generic").value = cfg.generic_url || "";
-    if ($("nt-tg-chat")) $("nt-tg-chat").value = cfg.telegram_chat_id || "";
-    if ($("nt-tg-tok")) $("nt-tg-tok").value = "";
-    if ($("nt-status")) $("nt-status").textContent = cfg.telegram_configured ? "Telegram token saved." : "";
-    p.hidden = false;
+    notice("");
+    const body = { current_password: cur };
+    if (nu) body.new_username = nu;
+    if (np) body.new_password = np;
+    const res = await api("/api/admin/credentials", body);
+    const nextUser = res.username || nu || authUser;
+    const nextPass = np || cur;
+    authUser = nextUser;
+    token = toBase64Utf8(nextUser + ":" + nextPass);
+    saveAuth(token, nextUser);
+    if ($("admin-user-pill")) $("admin-user-pill").textContent = nextUser;
+    if ($("ad-cur-pass")) $("ad-cur-pass").value = "";
+    if ($("ad-new-pass")) $("ad-new-pass").value = "";
+    if ($("ad-new-pass2")) $("ad-new-pass2").value = "";
+    notice("Admin credentials updated (" + nextUser + ")", true);
+    refreshAdmin();
   } catch (e) { notice(e.message); }
 };
-if ($("notify-close")) $("notify-close").onclick = () => { if ($("notify-panel")) $("notify-panel").hidden = true; };
+if ($("ad-runtime-save")) $("ad-runtime-save").onclick = async () => {
+  try {
+    notice("");
+    const body = {
+      proxy_123av: ($("ad-proxy-123av") && $("ad-proxy-123av").value || "").trim(),
+      proxy_supjav: ($("ad-proxy-supjav") && $("ad-proxy-supjav").value || "").trim(),
+      disk_warn_gb: parseInt(($("ad-disk-gb") && $("ad-disk-gb").value) || "15", 10),
+      disk_warn_pct: parseInt(($("ad-disk-pct") && $("ad-disk-pct").value) || "85", 10),
+      missav_skip_dead: !!($("ad-missav-skip") && $("ad-missav-skip").checked),
+    };
+    await api("/api/admin/runtime", body);
+    notice("Network & download rules saved", true);
+    refreshSystem();
+    refreshAdmin();
+  } catch (e) { notice(e.message); }
+};
 if ($("nt-save")) $("nt-save").onclick = async () => {
   try {
     const body = {
