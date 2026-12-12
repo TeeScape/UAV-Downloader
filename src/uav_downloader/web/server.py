@@ -281,10 +281,21 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                     return False
             return True
 
+        def _client_ip(self):
+            peer = self.client_address[0] if self.client_address else ''
+            # Trust proxy headers only from a loopback peer (nginx on the same host).
+            if peer in ('127.0.0.1', '::1'):
+                fwd = (self.headers.get('X-Real-IP') or '').strip()
+                if not fwd:
+                    fwd = (self.headers.get('X-Forwarded-For') or '').split(',')[-1].strip()
+                if fwd and len(fwd) <= 64:
+                    return fwd
+            return peer
+
         def _auth(self):
             values = self.headers.get_all('Authorization', [])
             value = values[0] if len(values) == 1 else ''
-            ok, authed_user = auth_store.verify_header(value)
+            ok, authed_user = auth_store.verify_header(value, self._client_ip())
             if not ok:
                 hdrs = None
                 if self.headers.get('X-Requested-With') != 'fetch':

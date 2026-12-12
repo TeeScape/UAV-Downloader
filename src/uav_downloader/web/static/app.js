@@ -28,7 +28,8 @@ function loadAuth() { try { const raw = JSON.parse(localStorage.getItem(AUTH_KEY
 const $ = id => document.getElementById(id);
 const labels = {pending:"Pending",running:"Running",cancelling:"Cancelling",completed:"Completed",failed:"Failed",cancelled:"Cancelled",interrupted:"Interrupted — retry"};
 let noticeTimer = null;
-function notice(message, isOk) { clearTimeout(noticeTimer); const el = $("notice"); el.textContent = message; el.className = isOk ? "ok" : ""; if (message && isOk) noticeTimer = setTimeout(() => { el.textContent = ""; el.className = ""; }, 4000); }
+function friendlyError(m) { m = String(m || ""); if (/Failed to fetch|NetworkError|Load failed|Failed to execute/i.test(m)) return "Cannot reach the server. Check your connection and try again."; return m; }
+function notice(message, isOk) { clearTimeout(noticeTimer); const el = $("notice"); if (!isOk) message = friendlyError(message); el.textContent = message; el.className = isOk ? "ok" : ""; if (message && isOk) noticeTimer = setTimeout(() => { el.textContent = ""; el.className = ""; }, 4000); }
 function fmtBytes(n) { const v = Number(n || 0); if (v >= 1073741824) return (v / 1073741824).toFixed(2) + " GB"; if (v >= 1048576) return (v / 1048576).toFixed(1) + " MB"; if (v >= 1024) return (v / 1024).toFixed(1) + " KB"; return v + " B"; }
 function fmtTime(ts) { return ts ? new Date(ts * 1000).toLocaleString() : ""; }
 function fmtSecShort(sec) { const s = Math.max(0, Math.floor(Number(sec || 0))); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60; const pad = n => String(n).padStart(2, "0"); return h ? h + ":" + pad(m) + ":" + pad(r) : pad(m) + ":" + pad(r); }
@@ -136,7 +137,7 @@ function render(data) {
     head.append(title,node("span",label,"status "+job.status));card.append(head);
     if(Array.isArray(job.actresses)&&job.actresses.length){const tags=node("div");for(const a of job.actresses)tags.append(node("span",a,"actress-tag"));card.append(tags);}
     const progress=node("progress");progress.setAttribute("aria-label","Download progress");progress.max=job.total||1;if(job.total)progress.value=Math.min(job.done,job.total);else if(job.status!=="running")progress.value=job.status==="completed"?1:0;card.append(progress);
-    const count=job.total ? Math.floor(job.done)+" / "+Math.floor(job.total)+" "+job.unit : "Waiting for source/progress";
+    const count=job.total ? Math.floor(job.done)+" / "+Math.floor(job.total)+" "+job.unit : (job.status==="failed"||job.status==="interrupted" ? "Stopped before progress" : job.status==="completed" ? "Done" : job.status==="queued" ? "Queued" : "Waiting for source/progress");
     const retryNote = (job.status === "failed" && job.next_retry_at > 0) ? (" · Auto-retry #" + (job.retry_count || 1) + "/" + (job.max_retries || 5) + " at " + fmtTime(job.next_retry_at)) : "";
     card.append(node("p",count+" · "+(job.speed_bps/1048576).toFixed(2)+" MiB/s · "+job.resolution+retryNote,"meta"));
     const actions=node("div",undefined,"actions");

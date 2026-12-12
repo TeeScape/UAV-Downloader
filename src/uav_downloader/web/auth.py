@@ -99,7 +99,23 @@ class AuthStore:
         seed_pw = default_password if default_password else legacy_token
         self._password_hash = hash_password(seed_pw) if seed_pw else ''
         self._updated_at = 0
+        # Successful-verification cache: sha256(user\0password) -> expiry (monotonic).
+        self._ok_cache: dict[bytes, float] = {}
+        # Failed attempts per client: client -> list of monotonic timestamps.
+        self._failures: dict[str, list[float]] = {}
+        if os.environ.get('UAV_WEB_RESET_AUTH', '').strip().lower() in {'1', 'true', 'yes', 'on'}:
+            if self.path.is_file() and seed_pw:
+                try:
+                    self.path.unlink()
+                    print('UAV_WEB_RESET_AUTH set: removed auth.json, using env credentials.', flush=True)
+                except OSError:
+                    pass
         self._load()
+        if self._has_file:
+            print('auth.json found: Admin console credentials override UAV_WEB_USER/UAV_WEB_PASSWORD '
+                  '(set UAV_WEB_RESET_AUTH=1 to reset from env).', flush=True)
+            # Credentials were rotated in the UI: retire the legacy Bearer token.
+            self._legacy_digest = None
 
     def _load(self) -> None:
         if not self.path.is_file():
@@ -140,10 +156,53 @@ class AuthStore:
         pw_ok = verify_password_hash(password, pw_hash) if pw_hash else False
         return bool(user_ok and pw_ok)
 
-    def verify_header(self, auth_header: str) -> tuple[bool, str]:
+    _CACHE_TTL = 300.0
+    _FAIL_WINDOW = 60.0
+    _FAIL_LIMIT = 10
+
+    def _throttled(self, client: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            hits = [t for t in self._failures.get(client, []) if now - t < self._FAIL_WINDOW]
+            if hits:
+                self._failures[client] = hits
+            else:
+                self._failures.pop(client, None)
+            return len(hits) >= self._FAIL_LIMIT
+
+    def _record_failure(self, client: str) -> None:
+        with self._lock:
+            if len(self._failures) > 4096:
+                self._failures.clear()
+            self._failures.setdefault(client, []).append(time.monotonic())
+
+    def _verify_basic_cached(self, user: str, pwd: str, client: str = '') -> bool:
+        key = hashlib.sha256(user.encode('utf-8') + b'\0' + pwd.encode('utf-8')).digest()
+        now = time.monotonic()
+        with self._lock:
+            exp = self._ok_cache.get(key)
+            if exp is not None and exp > now:
+                return True
+        if self._throttled(client):
+            return False
+        if not self.verify_basic(user, pwd):
+            return False
+        with self._lock:
+            if len(self._ok_cache) > 64:
+                self._ok_cache.clear()
+            self._ok_cache[key] = now + self._CACHE_TTL
+        return True
+
+    def verify_header(self, auth_header: str, client: str = '') -> tuple[bool, str]:
         """Verify HTTP ``Authorization`` header (Basic Auth primary, optional legacy Bearer)."""
         if not isinstance(auth_header, str) or not auth_header:
             return False, ''
+        ok, user = self._verify_header(auth_header, client)
+        if not ok and auth_header.startswith(('Basic ', 'Bearer ')):
+            self._record_failure(client)
+        return ok, user
+
+    def _verify_header(self, auth_header: str, client: str) -> tuple[bool, str]:
         if auth_header.startswith('Basic '):
             b64 = auth_header[6:].strip()
             if not b64 or len(b64) > 1024:
@@ -155,12 +214,14 @@ class AuthStore:
             if ':' not in raw:
                 return False, ''
             user, pwd = raw.split(':', 1)
-            if self.verify_basic(user, pwd):
+            if self._verify_basic_cached(user, pwd, client):
                 return True, user
             return False, ''
-        if auth_header.startswith('Bearer ') and self._legacy_digest is not None:
+        with self._lock:
+            legacy = self._legacy_digest
+        if auth_header.startswith('Bearer ') and legacy is not None:
             supplied = auth_header[7:]
-            if hmac.compare_digest(hashlib.sha256(supplied.encode('utf-8')).digest(), self._legacy_digest):
+            if hmac.compare_digest(hashlib.sha256(supplied.encode('utf-8')).digest(), legacy):
                 return True, self.username
         return False, ''
 
@@ -191,6 +252,8 @@ class AuthStore:
             self._password_hash = target_hash
             self._updated_at = now
             self._has_file = True
+            self._legacy_digest = None
+            self._ok_cache.clear()
             return self.status()
 
 
