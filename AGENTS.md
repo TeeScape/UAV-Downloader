@@ -20,8 +20,12 @@ For the full chronological development log and module inventory, see [docs/MEMOR
 
 ## 2. Hard Rules & Security Invariants
 
-1. **NEVER print production secrets** (`UAV_WEB_TOKEN` from `/home/deploy/uav-downloader/.env`, user Groq/OpenAI/Telegram keys) in chat or commit them to git.
-2. **ALWAYS check VPS for active jobs before deploying/restarting `uav-downloader.service`:** check BOTH subprocesses (`lada|ffmpeg|ffprobe|whisper|rclone|pikpak`) AND `GET /api/system` (`active_tasks`) + `GET /api/queue` using `-H "Host: uav.teerapol-k.com"` (because `faster-whisper` runs in-process inside `uav_downloader.web`).
+1. **NEVER print production secrets** (admin password, `UAV_WEB_TOKEN` from `/home/deploy/uav-downloader/.env`, user Groq/OpenAI/Telegram keys) in chat or commit them to git.
+2. **ALWAYS check VPS for active jobs before deploying/restarting `uav-downloader.service`:** check BOTH subprocesses (`lada|ffmpeg|ffprobe|whisper|rclone|pikpak`) AND `GET /api/system` (`active_tasks`) + `GET /api/queue` using `-H "Host: uav.teerapol-k.com"` (because `faster-whisper` runs in-process inside `uav_downloader.web`). Auth is **HTTP Basic** (`state/auth.json` exists on prod, so the legacy Bearer `UAV_WEB_TOKEN` is retired and returns 401). The admin password is only stored hashed, so the user types it locally; it is piped over SSH stdin and never echoed:
+   ```bash
+   read -rs "UAV_PW?Admin password: "; echo; printf '%s' "$UAV_PW" | ssh -i ~/.ssh/id_ed25519 root@217.216.111.91 'P=$(cat); pgrep -af "lada|ffmpeg|ffprobe|whisper|rclone|pikpak" | grep -v pgrep | grep -vE "/convertor/|/hifi/"; for e in system queue; do curl -s -u "admin:$P" -H "Host: uav.teerapol-k.com" http://127.0.0.1:8365/api/$e | python3 -c "import sys,json;d=json.load(sys.stdin);print(\"AUTH FAILED:\",d[\"error\"]) if \"error\" in d else print(\"active_tasks\",d[\"active_tasks\"]) if \"active_tasks\" in d else print(\"busy jobs\",[j.get(\"status\") for j in d.get(\"jobs\",[]) if j.get(\"status\") in (\"running\",\"queued\")])"; done'; unset UAV_PW
+   ```
+   (zsh syntax; in bash use `read -rsp "Admin password: " UAV_PW`.) Forgot the password → set `UAV_WEB_PASSWORD` + `UAV_WEB_RESET_AUTH=1` in `.env`, restart once, then remove `UAV_WEB_RESET_AUTH`.
 3. **Strict Web UI & CSP Invariants (`src/uav_downloader/web/ui.py`):**
    - `Content-Security-Policy` enforces `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'` — **NEVER use inline `style="..."` attributes in HTML** (CSP silently blocks them!), **NEVER use `data:` or `blob:` URLs for `<img>`**, and **NEVER use `innerHTML` or `eval(`**.
    - **NEVER add `?` or `#` query strings** to `/app.css` or `/app.js` (`server.py` rejects `?`/`#` in paths; `/app.css` & `/app.js` already send `Cache-Control: no-store`).

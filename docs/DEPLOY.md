@@ -11,10 +11,10 @@
 - **State:** `/home/deploy/uav-downloader/state`
 - **Nginx vhost:** `/etc/nginx/sites-available/uav.teerapol-k.com`
 
-## View Web Access Token
-```bash
-ssh -i ~/.ssh/id_ed25519 root@217.216.111.91 "grep UAV_WEB_TOKEN /home/deploy/uav-downloader/.env"
-```
+## Web Auth (HTTP Basic)
+- Credentials live hashed in `state/auth.json` (changed via Admin console). Once it exists the legacy `UAV_WEB_TOKEN` Bearer is rejected.
+- Pre-deploy job check: see `AGENTS.md` rule 2 (password typed locally, piped over SSH stdin).
+- Reset a forgotten password: add `UAV_WEB_PASSWORD=<new>` and `UAV_WEB_RESET_AUTH=1` to `.env`, `systemctl restart uav-downloader`, then remove `UAV_WEB_RESET_AUTH` (otherwise every restart discards UI-set credentials).
 
 ## Redeploy
 ```bash
