@@ -68,6 +68,7 @@
 ---
 
 ## Good Ideas for Next Session (Optional Backlog)
-1. **Softsub Mux / Hardsub Burn-in** inside Action Studio (mux `.th.srt`/`.ja.srt` into `.mp4` via `-c copy -c:s mov_text` in seconds for iPhone/iPad/TV/Google Drive playback).
-2. **Subtitle Editor Tools:** Time-Shift (`±0.5s` / custom ms) and Find & Replace across `.srt` cues.
-3. **Disk Space Guard & Temp Cleanup:** Auto-warn when VPS free disk drops low + 1-click cleaner for orphaned `.dm_ckpt_*` / `.enhance_*` temp folders.
+_Previous backlog (Softsub/Hardsub Mux, Subtitle Time-Shift + Find & Replace, Disk Guard + Temp Cleanup) shipped in `fb91532`._
+1. **Subtitle cue editor per line:** table view (time + text) with click-to-seek in the video player, instead of raw `.srt` textarea.
+2. **Batch actions in Library:** multi-select rows → AI Subtitle / Convert / Cloud Backup for many files at once.
+3. **Scheduled downloads:** queue jobs to start at a set time (off-peak) to avoid contention with heavy Lada/Whisper jobs.
