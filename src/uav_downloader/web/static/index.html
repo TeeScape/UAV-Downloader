@@ -96,7 +96,9 @@
 <div class="sub-tool-group"><span class="meta">Shift:</span><button id="lib-sub-shift-m500" type="button">-0.5s</button><button id="lib-sub-shift-p500" type="button">+0.5s</button><input id="lib-sub-shift-ms" class="sub-ms-input" type="number" step="100" placeholder="ms"><button id="lib-sub-shift-apply" type="button">Apply</button></div>
 <div class="sub-tool-group"><input id="lib-sub-find" class="sub-find-input" type="text" placeholder="Find text…"><input id="lib-sub-replace" class="sub-find-input" type="text" placeholder="Replace with…"><button id="lib-sub-replace-apply" type="button">Replace All</button></div>
 </div>
-<textarea id="lib-sub-text" rows="14" spellcheck="false"></textarea>
+<div class="sub-view-bar"><div class="seg sub-view-seg" role="tablist"><button id="lib-sub-view-table" type="button" role="tab" class="active" aria-selected="true">Table</button><button id="lib-sub-view-raw" type="button" role="tab" aria-selected="false">Raw .srt</button></div><span id="lib-sub-count" class="meta"></span><label class="sub-follow"><input id="lib-sub-follow" type="checkbox" checked> Follow video</label></div>
+<div id="lib-sub-table" class="sub-table"></div>
+<textarea id="lib-sub-text" rows="14" spellcheck="false" hidden></textarea>
 </div>
 <div id="lib-batch" class="batch-bar" hidden>
 <span id="lib-batch-count" class="batch-count">0 selected</span>
