@@ -4,6 +4,7 @@ let lastView = null, session = 0, readSeq = 0, libData = null, editingSubPath = 
 let fmPath = "", fmData = null, fmEditingPath = "";
 let ppPath = [{id:"", name:"PikPak"}], ppItems = [], ppNext = "", ppTask = {status:"idle"}, ppConvTask = {status:"idle"}, ppExpTask = {status:"idle"};
 const CONVERTOR_URL = "https://convertor.teerapol-k.com/";
+let libBatchBusy = false;
 const libSelected = new Set(), ppSelected = new Set(), fmSelected = new Set(), openStudios = new Set(), studioTabs = new Map(), wmState = new Map();
 const AUTH_KEY = "uav_web_basic_v1", AUTH_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 function toBase64Utf8(str) {
@@ -203,8 +204,8 @@ function updateLibBatchBar() {
   const bar = $("lib-batch"), cnt = $("lib-batch-count");
   if (!bar || !cnt) return;
   const n = libSelected.size;
-  bar.hidden = n === 0;
-  cnt.textContent = n + " selected";
+  bar.hidden = n === 0 && !libBatchBusy;
+  if (!libBatchBusy) cnt.textContent = n + " selected";
 }
 function updatePpBatchBar() {
   const bar = $("pp-batch"), cnt = $("pp-batch-count");
@@ -1978,9 +1979,39 @@ if ($("nt-test")) $("nt-test").onclick = async () => {
 };
 if ($("lib-b-all")) $("lib-b-all").onclick = () => { for (const v of (libData && libData.videos) || []) libSelected.add(v.path); renderLibrary(); };
 if ($("lib-b-clear")) $("lib-b-clear").onclick = () => { libSelected.clear(); renderLibrary(); };
-if ($("lib-b-mp4")) $("lib-b-mp4").onclick = async () => {
-  for (const p of Array.from(libSelected)) { try { await api("/api/library/convert", {path: p, preset: "mp4_smart", delete_source: false}); } catch (e) { notice(e.message); } }
-  libSelected.clear(); await refreshLibrary();
+// ---- Library batch runner ----
+function libVideoByPath(p) { return ((libData && libData.videos) || []).find((v) => v.path === p); }
+async function runLibBatch(label, items, fn, opts) {
+  opts = opts || {};
+  if (libBatchBusy || !items.length) return;
+  libBatchBusy = true;
+  const bar = $("lib-batch"), btns = bar ? bar.querySelectorAll("button,select") : [];
+  btns.forEach((b) => { b.disabled = true; });
+  const cnt = $("lib-batch-count");
+  let ok = 0; const fails = [], failed = new Set();
+  try {
+    for (let i = 0; i < items.length; i++) {
+      if (cnt) cnt.textContent = label + " " + (i + 1) + "/" + items.length + "…";
+      try { await fn(items[i]); ok++; }
+      catch (e) { failed.add(items[i]); fails.push((items[i].split("/").pop() || items[i]) + ": " + friendlyError(e.message)); }
+    }
+  } finally {
+    libBatchBusy = false;
+    btns.forEach((b) => { b.disabled = false; });
+  }
+  const skipped = opts.skipped || 0;
+  const head = label + ": " + ok + " " + (opts.verb || "queued") + (skipped ? " · " + skipped + " skipped" : "") + (fails.length ? " · " + fails.length + " failed" : "");
+  if (fails.length) notice(head + " — " + fails[0] + (fails.length > 1 ? " (+" + (fails.length - 1) + " more)" : ""));
+  else notice(head, true);
+  for (const p of items) if (!failed.has(p)) libSelected.delete(p);
+  if (opts.after) await opts.after(); else await refreshLibrary();
+  updateLibBatchBar();
+}
+if ($("lib-b-mp4")) $("lib-b-mp4").onclick = () => {
+  const all = Array.from(libSelected);
+  const items = all.filter((p) => !/\.mp4$/i.test(p));
+  if (!items.length) { notice("All selected videos are already MP4", true); return; }
+  runLibBatch("Convert → MP4", items, (p) => api("/api/library/convert", {path: p, preset: "mp4_smart", delete_source: false}), {skipped: all.length - items.length});
 };
 if ($("groq-save")) $("groq-save").onclick = async () => {
   try {
@@ -2036,22 +2067,22 @@ if ($("tx-clear-openai")) $("tx-clear-openai").onclick = async () => {
     notice("OpenAI API key cleared", true);
   } catch (e) { notice(e.message); }
 };
-if ($("lib-b-sub")) $("lib-b-sub").onclick = async () => {
+if ($("lib-b-sub")) $("lib-b-sub").onclick = () => {
   let engChoice = "auto", txChoice = "auto";
   try { engChoice = localStorage.getItem("uav_asr_engine") || "auto"; txChoice = localStorage.getItem("uav_tx_provider") || "auto"; } catch (_) {}
-  for (const p of Array.from(libSelected)) { try { await api("/api/library/subtitle/generate", {path: p, mode: "th", asr_engine: engChoice, translator: txChoice}); } catch (e) { notice(e.message); } }
-  libSelected.clear(); await refreshLibrary();
+  const all = Array.from(libSelected);
+  const items = all.filter((p) => { const v = libVideoByPath(p); return !(v && v.has_th_sub); });
+  if (!items.length) { notice("All selected videos already have Thai subtitles", true); return; }
+  runLibBatch("Thai Sub", items, (p) => api("/api/library/subtitle/generate", {path: p, mode: "th", asr_engine: engChoice, translator: txChoice}), {skipped: all.length - items.length});
 };
-if ($("lib-b-cloud")) $("lib-b-cloud").onclick = async () => {
+if ($("lib-b-cloud")) $("lib-b-cloud").onclick = () => {
   const dest = ($("lib-b-dest") && $("lib-b-dest").value) || "gdrive";
-  for (const p of Array.from(libSelected)) { try { await api("/api/library/export", {path: p, dest, include_subtitles: true}); } catch (e) { notice(e.message); } }
-  libSelected.clear(); await refreshLibrary();
+  runLibBatch("Send to Cloud", Array.from(libSelected), (p) => api("/api/library/export", {path: p, dest, include_subtitles: true}));
 };
-if ($("lib-b-del")) $("lib-b-del").onclick = async () => {
+if ($("lib-b-del")) $("lib-b-del").onclick = () => {
   const items = Array.from(libSelected);
   if (!items.length || !confirm("Delete " + items.length + " selected video(s) and their subtitles from the server?")) return;
-  for (const p of items) { try { libData = await api("/api/library/delete", {path: p, include_sidecars: true}); } catch (e) { notice(e.message); } }
-  libSelected.clear(); renderLibrary();
+  runLibBatch("Delete", items, async (p) => { libData = await api("/api/library/delete", {path: p, include_sidecars: true}); }, {verb: "deleted", after: async () => renderLibrary()});
 };
 if ($("pp-b-all")) $("pp-b-all").onclick = () => { for (const it of ppItems) { if (it.kind !== "folder") ppSelected.add(it.id); } renderPikPak(); };
 if ($("pp-b-clear")) $("pp-b-clear").onclick = () => { ppSelected.clear(); renderPikPak(); };
