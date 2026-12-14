@@ -382,6 +382,14 @@ function renderLibrary() {
   });
   if (sortBy === "largest") filtered.sort((a, b) => (b.size || 0) - (a.size || 0));
   else if (sortBy === "name") filtered.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+  // Converted copies follow their original (when it is in the list).
+  const shown = new Set(filtered.map(v => v.path)), copies = new Map();
+  for (const v of filtered) if (v.variant_of && shown.has(v.variant_of)) {
+    if (!copies.has(v.variant_of)) copies.set(v.variant_of, []);
+    copies.get(v.variant_of).push(v);
+  }
+  const ordered = [];
+  for (const v of filtered) if (!(v.variant_of && shown.has(v.variant_of))) ordered.push(v, ...(copies.get(v.path) || []));
   const validPaths = new Set((libData.videos || []).map(v => v.path));
   for (const p of Array.from(libSelected)) { if (!validPaths.has(p)) libSelected.delete(p); }
   const list = $("lib-list"), frag = document.createDocumentFragment();
@@ -391,9 +399,10 @@ function renderLibrary() {
     list.replaceChildren(frag);
     return;
   }
-  for (const v of filtered) {
+  for (const v of ordered) {
     const isOpen = openStudios.has(v.path);
-    const card = node("article", undefined, "lib-card" + (isOpen ? " studio-open" : ""));
+    const isCopy = !!(v.variant_of && shown.has(v.variant_of));
+    const card = node("article", undefined, "lib-card" + (isOpen ? " studio-open" : "") + (isCopy ? " lib-copy" : ""));
     card.dataset.videoPath = v.path;
     const topRow = node("div", undefined, "lib-row-top");
     const infoCol = node("div", undefined, "lib-row-info");
@@ -405,6 +414,7 @@ function renderLibrary() {
     const titleWrap = node("p", v.name, "lib-title");
     const ext = (v.name.split(".").pop() || "").toLowerCase();
     if (ext) titleWrap.append(node("span", ext, "ext-badge" + (ext === "mp4" ? " mp4" : "")));
+    if (v.variant_of) titleWrap.append(node("span", "Copy", "lib-badge"));
     for (const bg of (v.badges || [])) {
       titleWrap.append(node("span", bg, "lib-badge"));
     }

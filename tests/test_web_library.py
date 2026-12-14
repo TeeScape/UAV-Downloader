@@ -487,3 +487,24 @@ def test_scan_library_populates_status_badges(tmp_path):
     assert vid["has_th_sub"] is True
     assert vid["is_enhanced"] is True
     assert set(vid["badges"]) >= {"TH Sub", "De-mosaic", "Softsub"}
+
+
+def test_converted_copies_are_marked_and_leave_sidecars(tmp_path):
+    from uav_downloader.web.library import delete_library_item, scan_library
+    folder = tmp_path / 'A'
+    folder.mkdir()
+    for name in ('x-1.mp4', 'x-1.webm', 'x-1 (2).mp4', 'x-1_720p.mp4', 'x-12.mp4'):
+        (folder / name).write_bytes(b'v')
+    (folder / 'x-1.th.srt').write_text('s')
+    (folder / 'x-1.info.json').write_text('{"url": "https://example.test/x-1"}')
+    import os
+    os.utime(folder / 'x-1.mp4', (1000, 1000))        # the download came first
+    found = {v['name']: v.get('variant_of') for v in scan_library(tmp_path)['videos']}
+    assert found['x-12.mp4'] is None
+    assert found['x-1 (2).mp4'] == found['x-1_720p.mp4']
+    assert found['x-1.webm'] == found['x-1 (2).mp4'] == 'A/x-1.mp4'
+    assert found['x-1.mp4'] is None
+    delete_library_item(tmp_path, 'A/x-1.webm', include_sidecars=True)
+    assert (folder / 'x-1.th.srt').exists() and (folder / 'x-1.info.json').exists()
+    delete_library_item(tmp_path, 'A/x-1.mp4', include_sidecars=True)
+    assert not (folder / 'x-1.th.srt').exists()

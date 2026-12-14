@@ -90,6 +90,12 @@ def _sidecar_paths_for_video(video_path: Path) -> list[Path]:
     sidecars: list[Path] = []
     if not parent.is_dir():
         return sidecars
+    # "x.webm" beside "x.mp4" (Convertor saves its results like that) shares
+    # x's subtitles and info: deleting or moving one must leave them behind.
+    for entry in parent.iterdir():
+        if (entry != video_path and entry.stem == stem and entry.is_file()
+                and entry.suffix.lower() in VIDEO_EXTENSIONS):
+            return sidecars
     for entry in parent.iterdir():
         if not entry.is_file() or entry == video_path:
             continue
@@ -107,6 +113,34 @@ def _sidecar_paths_for_video(video_path: Path) -> list[Path]:
         if sub is not None and sub[1] == stem:
             sidecars.append(entry)
     return sidecars
+
+
+_COPY_NUMBER_RE = re.compile(r' \(\d+\)$')
+
+
+def _mark_variants(videos: list[dict]) -> None:
+    """Set ``variant_of`` (the original's path) on converted copies.
+
+    A copy sits in the original's folder and is named like it: another
+    extension ("x.webm"), a number ("x (2).mp4") or a suffix ("x_720p.mp4").
+    The original is the plain name: the one with a source URL, else the oldest.
+    """
+    by_stem: dict[tuple[str, str], list[dict]] = {}
+    for v in videos:
+        by_stem.setdefault((v['folder'], v['stem']), []).append(v)
+    originals = {
+        key: min(group, key=lambda v: (not v['url'], v['mtime'], v['path']))
+        for key, group in by_stem.items()
+    }
+    for v in videos:
+        stem = _COPY_NUMBER_RE.sub('', v['stem'])
+        bases = [stem] + [stem[:i] for i in range(len(stem) - 1, 0, -1) if stem[i] == '_']
+        for base in bases:
+            original = originals.get((v['folder'], base))
+            if original is not None and original is not v and (
+                    not v['url'] or v['stem'] == original['stem']):
+                v['variant_of'] = original['path']
+                break
 
 
 def scan_library(root: Path, subtitle_task: dict | None = None) -> dict:
@@ -200,6 +234,7 @@ def scan_library(root: Path, subtitle_task: dict | None = None) -> dict:
                 'url': str(info.get('url') or ''),
             })
 
+    _mark_variants(videos)
     videos.sort(key=lambda item: item['mtime'], reverse=True)
     disk = shutil.disk_usage(root_resolved)
     return {

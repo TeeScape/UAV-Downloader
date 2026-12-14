@@ -304,3 +304,7 @@ label:has(>input[type=checkbox]){min-height:44px;display:flex;align-items:center
 .sub-del:hover{color:var(--red-text)}
 @media(max-width:640px){.sub-row{grid-template-columns:34px 1fr 28px}.sub-times{grid-column:2;flex-direction:row}.sub-del{grid-column:3;grid-row:1}.sub-cue-text{grid-column:1/-1}}
 @media(prefers-reduced-motion:reduce){.sub-row{transition:none}}
+
+/* a converted copy, listed under its original */
+.lib-card.lib-copy{margin-left:24px}
+@media(max-width:600px){.lib-card.lib-copy{margin-left:12px}}
