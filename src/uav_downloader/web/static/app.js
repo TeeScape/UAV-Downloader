@@ -3,6 +3,7 @@ let token = "", authUser = "admin", activeAdminSec = "overview", timer = null, l
 let lastView = null, session = 0, readSeq = 0, libData = null, editingSubPath = "", subEditorDirty = false, histData = [], wmDragging = false;
 let fmPath = "", fmData = null, fmEditingPath = "";
 let ppPath = [{id:"", name:"PikPak"}], ppItems = [], ppNext = "", ppTask = {status:"idle"}, ppConvTask = {status:"idle"}, ppExpTask = {status:"idle"};
+const CONVERTOR_URL = "https://convertor.teerapol-k.com/";
 const libSelected = new Set(), ppSelected = new Set(), fmSelected = new Set(), openStudios = new Set(), studioTabs = new Map(), wmState = new Map();
 const AUTH_KEY = "uav_web_basic_v1", AUTH_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 function toBase64Utf8(str) {
@@ -641,7 +642,13 @@ function renderLibrary() {
     }
     dlBtn.textContent = "Download";
     moveBtn.textContent = "Move";
-    rowActions.append(dlBtn, moveBtn, delBtn);
+    // Convertor (same VPS) reads this downloads folder in place: open the file
+    // there as an input; its results are saved back beside the video.
+    const openConv = node("button", "Convertor ↗");
+    openConv.type = "button";
+    openConv.title = "Open in Convertor (results are saved next to this video)";
+    openConv.onclick = () => window.open(CONVERTOR_URL + "?uav=" + encodeURIComponent(v.path), "_blank", "noopener");
+    rowActions.append(dlBtn, moveBtn, openConv, delBtn);
     topRow.append(infoCol, rowActions);
     card.append(topRow);
 
