@@ -19,6 +19,7 @@ from .library import VIDEO_EXTENSIONS
 
 MAX_JOBS = 1000
 MAX_STATE_BYTES = 2 * 1024 * 1024
+MAX_SCHEDULE_AHEAD = 7 * 24 * 3600
 TERMINAL = {'completed', 'failed', 'cancelled', 'interrupted'}
 CLEARABLE = {'completed', 'cancelled'}
 STATUSES = TERMINAL | {'pending', 'running', 'cancelling'}
@@ -127,6 +128,7 @@ def validate_job(raw):
     allowed = {
         'url', 'resolution', 'max_workers', 'speed_limit_mib', 'organize_by_actress',
         'subtitle_mode', 'auto_enhance', 'auto_mux', 'auto_export', 'delete_after_export',
+        'start_at',
     }
     if not isinstance(raw, dict) or set(raw) - allowed:
         raise ValueError('Unknown job settings')
@@ -168,6 +170,13 @@ def validate_job(raw):
     auto_mux = raw.get('auto_mux', 'none')
     auto_export = raw.get('auto_export', 'none')
     delete_after_export = raw.get('delete_after_export', False)
+    start_at = raw.get('start_at', 0)
+    if type(start_at) not in (int, float) or not math.isfinite(start_at) or start_at < 0:
+        raise ValueError('Invalid start time')
+    if start_at and start_at > time.time() + MAX_SCHEDULE_AHEAD:
+        raise ValueError('Start time must be within 7 days')
+    if start_at <= time.time():
+        start_at = 0
     if (not isinstance(resolution, str) or resolution not in QUALITIES
             or type(workers) is not int or not 1 <= workers <= 16
             or type(limit) not in (float, int) or not 0 <= limit <= 1024
@@ -186,7 +195,8 @@ def validate_job(raw):
             'auto_enhance': auto_enhance,
             'auto_mux': auto_mux,
             'auto_export': auto_export,
-            'delete_after_export': delete_after_export}
+            'delete_after_export': delete_after_export,
+            'start_at': float(start_at)}
 
 
 def run_download(job, root, cancel, progress):
@@ -305,6 +315,11 @@ class QueueManager:
                 job['status'] = ('interrupted' if saved['status'] in {'running', 'cancelling'}
                                  else saved['status'])
                 job['logs'] = [job['status']]
+                sa = saved.get('start_at', 0)
+                if (job['status'] == 'pending' and type(sa) in (int, float)
+                        and math.isfinite(sa) and sa > time.time()):
+                    job['start_at'] = float(sa)
+                    job['logs'] = ['scheduled']
                 # v1 already stored logs. Recover this actionable, fixed
                 # terminal reason only; never replay arbitrary saved text.
                 logs = saved.get('logs')
@@ -328,7 +343,7 @@ class QueueManager:
         return {**settings, 'id': identity or str(uuid.uuid4()), 'status': 'pending',
                 'done': 0, 'total': 0, 'speed_bps': 0, 'unit': 'preparing',
                 'retry_count': 0, 'max_retries': len(self._retry_delays), 'next_retry_at': 0,
-                'logs': ['queued']}
+                'logs': ['scheduled' if settings.get('start_at') else 'queued']}
 
     def _save(self):
         payload = json.dumps({'version': 1, 'halted': self._halted,
@@ -441,7 +456,17 @@ class QueueManager:
             if job['status'] not in TERMINAL:
                 raise ValueError('Only finished or interrupted jobs can retry')
             self._event(job, 'pending')
-            job.update(done=0, total=0, speed_bps=0, unit='preparing', retry_count=0, next_retry_at=0)
+            job.update(done=0, total=0, speed_bps=0, unit='preparing', retry_count=0, next_retry_at=0, start_at=0)
+            self._save()
+            self._condition.notify_all()
+
+    def start_now(self, identity):
+        with self._condition:
+            job = self._find(identity)
+            if job['status'] != 'pending' or not job.get('start_at'):
+                raise ValueError('Only scheduled jobs can start now')
+            job['start_at'] = 0
+            job['logs'] = (job['logs'] + ['Schedule skipped; starting now'])[-30:]
             self._save()
             self._condition.notify_all()
 
@@ -503,11 +528,20 @@ class QueueManager:
             except (OSError, ValueError):
                 self._halted = True
 
+    def _next_ready_locked(self):
+        now = time.time()
+        return next((j for j in self._jobs
+                     if j['status'] == 'pending' and (j.get('start_at') or 0) <= now), None)
+
     def _next_retry_timeout_locked(self):
         due_times = [
             float(j['next_retry_at'])
             for j in self._jobs
             if j['status'] == 'failed' and j.get('next_retry_at', 0) > 0
+        ] + [
+            float(j['start_at'])
+            for j in self._jobs
+            if j['status'] == 'pending' and (j.get('start_at') or 0) > 0
         ]
         if not due_times:
             return None
@@ -519,13 +553,14 @@ class QueueManager:
                 while not self._closed:
                     if not self._halted:
                         self._promote_due_retries_locked()
-                        if not self._halted and any(j['status'] == 'pending' for j in self._jobs):
+                        if not self._halted and self._next_ready_locked() is not None:
                             break
                     timeout = None if self._halted else self._next_retry_timeout_locked()
                     self._condition.wait(timeout=timeout)
                 if self._closed:
                     return
-                job = next(j for j in self._jobs if j['status'] == 'pending')
+                job = self._next_ready_locked()
+                job['start_at'] = 0
                 self._cancel = threading.Event()
                 self._active = job['id']
                 job['next_retry_at'] = 0

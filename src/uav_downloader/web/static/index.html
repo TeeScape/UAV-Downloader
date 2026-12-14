@@ -38,6 +38,8 @@
 <select id="resolution" title="Video quality"><option value="highest">Quality: Highest</option><option value="1080">Quality: 1080p</option><option value="720">Quality: 720p</option><option value="480">Quality: 480p</option><option value="360">Quality: 360p</option><option value="lowest">Quality: Lowest</option></select>
 <select id="subtitle_mode" title="Auto AI Subtitles"><option value="none">Subtitles: None</option><option value="th">Subtitles: Thai (.th.srt)</option><option value="ja">Subtitles: Japanese (.ja.srt)</option><option value="en">Subtitles: English (.en.srt)</option><option value="zh">Subtitles: Chinese (.zh-TW.srt)</option></select>
 <label class="toggle toggle-inline"><input id="organize_by_actress" type="checkbox" checked><span>Organize by actress</span></label>
+<select id="start_when" title="When to start downloading"><option value="now">Start: Now</option><option value="1">Start: In 1 hour</option><option value="3">Start: In 3 hours</option><option value="6">Start: In 6 hours</option><option value="at">Start: At time…</option></select>
+<input id="start_time" class="start-time" type="time" value="02:00" title="Start at (next occurrence, browser time)" hidden>
 </div>
 <button id="add" class="primary icon-btn" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add to Queue</span></button>
 </div>

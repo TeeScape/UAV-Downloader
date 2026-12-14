@@ -135,14 +135,16 @@ function render(data) {
   for(const job of data.jobs) {
     const card=node("article",undefined,"job"), head=node("div",undefined,"job-head");
     card.dataset.jobId=job.id;
-    const title=node("p",job.url,"job-url"), label=labels[job.status]||job.status;
-    head.append(title,node("span",label,"status "+job.status));card.append(head);
+    const scheduled=job.status==="pending"&&job.start_at>0;
+    const title=node("p",job.url,"job-url"), label=scheduled?"Scheduled":(labels[job.status]||job.status);
+    head.append(title,node("span",label,"status "+(scheduled?"scheduled":job.status)));card.append(head);
     if(Array.isArray(job.actresses)&&job.actresses.length){const tags=node("div");for(const a of job.actresses)tags.append(node("span",a,"actress-tag"));card.append(tags);}
     const progress=node("progress");progress.setAttribute("aria-label","Download progress");progress.max=job.total||1;if(job.total)progress.value=Math.min(job.done,job.total);else if(job.status!=="running")progress.value=job.status==="completed"?1:0;card.append(progress);
-    const count=job.total ? Math.floor(job.done)+" / "+Math.floor(job.total)+" "+job.unit : (job.status==="failed"||job.status==="interrupted" ? "Stopped before progress" : job.status==="completed" ? "Done" : job.status==="queued" ? "Queued" : "Waiting for source/progress");
+    const count=job.total ? Math.floor(job.done)+" / "+Math.floor(job.total)+" "+job.unit : (job.status==="failed"||job.status==="interrupted" ? "Stopped before progress" : scheduled ? "Starts " + fmtTime(job.start_at) : job.status==="completed" ? "Done" : job.status==="queued" ? "Queued" : "Waiting for source/progress");
     const retryNote = (job.status === "failed" && job.next_retry_at > 0) ? (" · Auto-retry #" + (job.retry_count || 1) + "/" + (job.max_retries || 5) + " at " + fmtTime(job.next_retry_at)) : "";
     card.append(node("p",count+" · "+(job.speed_bps/1048576).toFixed(2)+" MiB/s · "+job.resolution+retryNote,"meta"));
     const actions=node("div",undefined,"actions");
+    if(scheduled) {const nowBtn=node("button","Start now");nowBtn.dataset.control="start-now";nowBtn.onclick=()=>action("/api/start-now",{id:job.id});actions.append(nowBtn);}
     if(["pending","running"].includes(job.status)) {const button=node("button","Cancel");button.dataset.control="cancel";button.onclick=()=>action("/api/cancel",{id:job.id});actions.append(button);}
     if(["failed","cancelled","interrupted","completed"].includes(job.status)) {const button=node("button","Retry");button.dataset.control="retry";button.onclick=()=>action("/api/retry",{id:job.id});actions.append(button);const remBtn=node("button","Remove");remBtn.dataset.control="remove";remBtn.onclick=()=>action("/api/remove",{id:job.id});actions.append(remBtn);}
     if(job.status==="failed" && job.next_retry_at > 0) {const stopBtn=node("button","Stop auto-retry");stopBtn.dataset.control="stop-retry";stopBtn.onclick=()=>action("/api/cancel",{id:job.id});actions.append(stopBtn);}
@@ -1867,6 +1869,19 @@ $("up-btn").onclick=()=>{
   xhr.onerror=()=>{btn.disabled=false;prog.hidden=true;status.textContent="";notice("Upload network error");};
   xhr.send(file);
 };
+function scheduleStartAt() {
+  const w = $("start_when") ? $("start_when").value : "now";
+  if (w === "now") return 0;
+  if (w === "at") {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(($("start_time") && $("start_time").value) || "");
+    if (!m) throw new Error("Pick a start time");
+    const d = new Date(); d.setHours(+m[1], +m[2], 0, 0);
+    if (d.getTime() <= Date.now() + 30000) d.setDate(d.getDate() + 1);
+    return Math.floor(d.getTime() / 1000);
+  }
+  return Math.floor(Date.now() / 1000) + Number(w) * 3600;
+}
+if ($("start_when")) $("start_when").onchange = () => { if ($("start_time")) $("start_time").hidden = $("start_when").value !== "at"; };
 $("add").onclick=async()=>{
   const urls=$("urls").value.split(/\r?\n/).map(value=>value.trim().replace(/^http:\/\/((?:www\.)?supjav\.com\/)/i,"https://$1")).filter(Boolean);
   if(!urls.length||urls.length>100){notice("Enter 1 to 100 URLs");return;}
@@ -1878,7 +1893,8 @@ $("add").onclick=async()=>{
     const autoMux=$("auto_mux")?$("auto_mux").value:"none";
     const autoExp=$("auto_export")?$("auto_export").value:"none";
     const delAfter=$("delete_after_export")?$("delete_after_export").checked:false;
-    const res=await api("/api/queue",{jobs:urls.map(url=>({url,resolution:$("resolution").value,max_workers:Number($("workers").value),speed_limit_mib:Number($("limit").value),organize_by_actress:$("organize_by_actress").checked,subtitle_mode:$("subtitle_mode").value,auto_enhance:autoEnh,auto_mux:autoMux,auto_export:autoExp,delete_after_export:delAfter}))});
+    const startAt=scheduleStartAt();
+    const res=await api("/api/queue",{jobs:urls.map(url=>({url,resolution:$("resolution").value,max_workers:Number($("workers").value),speed_limit_mib:Number($("limit").value),organize_by_actress:$("organize_by_actress").checked,subtitle_mode:$("subtitle_mode").value,auto_enhance:autoEnh,auto_mux:autoMux,auto_export:autoExp,delete_after_export:delAfter,start_at:startAt}))});
     if(active!==session)return;
     const added=Array.isArray(res.jobs)?res.jobs:[];
     const dups=Array.isArray(res.duplicates)?res.duplicates:[];
@@ -1893,7 +1909,7 @@ $("add").onclick=async()=>{
       $("urls").value=dups.map(d=>d.url).join("\n");
     }else{
       $("urls").value="";
-      notice("Added " + added.length + (added.length === 1 ? " video" : " videos") + " to queue", true);
+      notice("Added " + added.length + (added.length === 1 ? " video" : " videos") + " to queue" + (startAt ? " · starts " + fmtTime(startAt) : ""), true);
     }
   }catch(error){
     if(active===session)notice(error.message);

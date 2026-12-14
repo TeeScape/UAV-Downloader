@@ -652,13 +652,15 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         queue.clear()
                     else:
                         queue.clear_failed()
-                elif self.path in {'/api/cancel', '/api/retry', '/api/remove'}:
+                elif self.path in {'/api/cancel', '/api/retry', '/api/remove', '/api/start-now'}:
                     if set(data) != {'id'} or not isinstance(data['id'], str):
                         raise ValueError('Expected only id')
                     if self.path == '/api/cancel':
                         queue.cancel(data['id'])
                     elif self.path == '/api/retry':
                         queue.retry(data['id'])
+                    elif self.path == '/api/start-now':
+                        queue.start_now(data['id'])
                     else:
                         queue.remove(data['id'])
                 elif self.path == '/api/library/subtitle/read':

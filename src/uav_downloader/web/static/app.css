@@ -308,3 +308,6 @@ label:has(>input[type=checkbox]){min-height:44px;display:flex;align-items:center
 /* a converted copy, listed under its original */
 .lib-card.lib-copy{margin-left:24px}
 @media(max-width:600px){.lib-card.lib-copy{margin-left:12px}}
+/* Scheduled downloads */
+.status.scheduled{background:var(--blue-tint);color:var(--blue)}
+.add-opts input.start-time{width:auto;margin:0;padding:6px 10px;font-size:12.5px;min-height:36px;font-variant-numeric:tabular-nums}
