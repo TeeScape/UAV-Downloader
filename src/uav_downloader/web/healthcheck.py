@@ -79,6 +79,36 @@ def _check_groq() -> tuple[str, str]:
         return 'fail', 'Groq unreachable: ' + type(exc).__name__
 
 
+def _ping_models(base_url: str, key: str, label: str) -> tuple[str, str]:
+    req = urllib.request.Request(base_url.rstrip('/') + '/models',
+                                 headers={'Authorization': 'Bearer ' + key, 'User-Agent': 'uav-healthcheck'})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return ('ok', f'{label} key accepted') if resp.status == 200 else ('fail', f'{label} HTTP {resp.status}')
+    except urllib.error.HTTPError as exc:
+        return 'fail', f'{label} rejected the API key' if exc.code in (401, 403) else f'{label} HTTP {exc.code}'
+    except Exception as exc:
+        return 'fail', f'{label} unreachable: ' + type(exc).__name__
+
+
+def check_translator(build_profile: Callable[[], object]) -> tuple[str, str]:
+    """Thai subtitles need an LLM; resolve the same profile real jobs use."""
+    try:
+        profile = build_profile()
+    except Exception as exc:
+        return 'fail', str(exc)[:200]
+    provider = getattr(profile, 'provider', 'local')
+    if provider == 'local':
+        return 'fail', 'No LLM translator set — Thai subtitles will fail. Set OpenAI or Groq in Settings › Translator'
+    key = getattr(profile, 'api_key', '') or ''
+    base = getattr(profile, 'base_url', '') or ''
+    if not key or not base:
+        return 'fail', f'{provider} translator has no API key'
+    st, detail = _ping_models(base, key, provider.capitalize())
+    model = getattr(profile, 'model', '')
+    return st, detail + (f' · model {model}' if st == 'ok' and model else '')
+
+
 def default_checks() -> list[tuple[str, str, str]]:
     """Run all checks; returns [(name, status, detail)]. status: ok | fail | skip."""
     results: list[tuple[str, str, str]] = []
@@ -108,12 +138,23 @@ class SubtitleHealthCheck:
     def __init__(self, state_dir: Path, *, notifier=None, history=None,
                  is_busy: Callable[[], bool] | None = None,
                  checks: Callable[[], list[tuple[str, str, str]]] | None = None,
+                 translator_profile: Callable[[], object] | None = None,
                  autostart: bool = True):
         self.path = Path(state_dir) / 'health.json'
         self._notifier = notifier
         self._history = history
         self._is_busy = is_busy or (lambda: False)
-        self._checks = checks or default_checks
+        if checks is None:
+            def checks():
+                rows = default_checks()
+                if translator_profile is not None:
+                    try:
+                        st, detail = check_translator(translator_profile)
+                    except Exception as exc:
+                        st, detail = 'fail', f'{type(exc).__name__}: {exc}'[:200]
+                    rows.append(('Thai translator', st, detail))
+                return rows
+        self._checks = checks
         self._lock = threading.Lock()
         self._running = False
         self._wake = threading.Event()

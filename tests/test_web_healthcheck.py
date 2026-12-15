@@ -38,3 +38,22 @@ def test_crashing_checks_are_reported(tmp_path):
         raise RuntimeError('x')
     st = SubtitleHealthCheck(tmp_path, checks=boom, autostart=False).run()
     assert st['ok'] is False and 'RuntimeError' in st['results'][0]['detail']
+
+
+def test_translator_check():
+    from types import SimpleNamespace
+    from uav_downloader.web import healthcheck as hc
+    st, detail = hc.check_translator(lambda: SimpleNamespace(provider='local'))
+    assert st == 'fail' and 'Thai' in detail
+
+    def raises():
+        raise RuntimeError('OpenAI API key is not configured.')
+    assert hc.check_translator(raises) == ('fail', 'OpenAI API key is not configured.')
+    orig = hc._ping_models
+    hc._ping_models = lambda base, key, label: ('ok', f'{label} key accepted')
+    try:
+        st, detail = hc.check_translator(lambda: SimpleNamespace(
+            provider='groq', api_key='k', base_url='https://api.groq.com/openai/v1', model='llama'))
+        assert st == 'ok' and 'model llama' in detail
+    finally:
+        hc._ping_models = orig

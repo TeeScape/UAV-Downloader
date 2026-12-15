@@ -127,6 +127,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
     health = health_mod.SubtitleHealthCheck(
         state_dir, notifier=notifier, history=history_log,
         is_busy=lambda: subtitle_runner.snapshot().get('status') == 'running' or heavy_lock.locked(),
+        translator_profile=translator_store.build_profile,
         autostart=os.environ.get('UAV_HEALTHCHECK', '1') != '0',
     )
     watch_mgr = watch_mod.WatchManager(state_dir, queue, history=history_log, notifier=notifier)
