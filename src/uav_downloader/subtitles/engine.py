@@ -3061,6 +3061,26 @@ def parse_whisper_progress_seconds(text: str) -> Optional[float]:
     return int(eh or 0) * 3600 + int(em) * 60 + int(es)
 
 
+def _load_wav_for_whisper(wav_path: str):
+    """Decode our 16 kHz mono PCM16 WAV into a float32 array for faster-whisper.
+
+    Passing an array bypasses faster_whisper.decode_audio(), which calls
+    av.open(..., metadata_errors=...) — removed in newer PyAV releases and a
+    hard TypeError there. Any other WAV layout falls back to the file path.
+    """
+    try:
+        import numpy as np
+        with wave.open(wav_path, 'rb') as wf:
+            if wf.getframerate() != 16000 or wf.getnchannels() != 1 or wf.getsampwidth() != 2:
+                return wav_path
+            raw = wf.readframes(wf.getnframes())
+        audio = np.frombuffer(raw, dtype='<i2').astype(np.float32)
+        audio /= 32768.0
+        return audio
+    except Exception:
+        return wav_path
+
+
 def _wav_duration_seconds(wav_path: str) -> float:
     try:
         with wave.open(wav_path, 'rb') as wf:
@@ -3216,7 +3236,7 @@ def _run_faster_whisper(
     )
     total_sec = _wav_duration_seconds(wav_path)
     segments, info = model.transcribe(
-        wav_path,
+        _load_wav_for_whisper(wav_path),
         language='ja',
         task='transcribe',
         beam_size=5,
