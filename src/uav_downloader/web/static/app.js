@@ -661,7 +661,20 @@ function renderLibrary() {
     openConv.type = "button";
     openConv.title = "Open in Convertor (results are saved next to this video)";
     openConv.onclick = () => window.open(CONVERTOR_URL + "?uav=" + encodeURIComponent(v.path), "_blank", "noopener");
-    rowActions.append(dlBtn, moveBtn, openConv, delBtn);
+    const driveBtn = node("button", "Drive ↑");
+    driveBtn.type = "button";
+    driveBtn.title = "Upload this video + its subtitles to Google Drive (keeps the local copy)";
+    driveBtn.onclick = async () => {
+      driveBtn.disabled = true;
+      try {
+        notice("");
+        await api("/api/library/export", {path: v.path, dest: "gdrive", include_subtitles: true});
+        notice("Uploading to Google Drive: " + v.name, true);
+        await refreshLibrary();
+      } catch (e) { notice(e.message); }
+      finally { driveBtn.disabled = false; }
+    };
+    rowActions.append(dlBtn, moveBtn, driveBtn, openConv, delBtn);
     topRow.append(infoCol, rowActions);
     card.append(topRow);
 
