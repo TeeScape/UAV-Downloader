@@ -72,6 +72,7 @@
 - **Library batch actions** polish: shared `runLibBatch` runner with progress, result summary, skip no-op items (already MP4 / already has TH sub), failed items stay selected.
 - **Scheduled downloads:** `start_at` on jobs (UI: Now / +1h / +3h / +6h / At time), `Scheduled` badge, `POST /api/start-now`, persisted across restart (max 7 days ahead).
 - Queue restart now restores all auto-pipeline settings (`subtitle_mode`, `auto_*`, `organize_by_actress`, `delete_after_export`), not just url/quality/workers/limit.
+- **Watch Lists** (`web/watch.py`, `state/watch.json`): poll Jable/MissAV/SupJav/Hanime1 listing pages every 6/12/24h via each site's `*Browser.fetch_page`; first check = baseline only; new uploads → `queue.add_checked` (max 20/check, dup-skip, organize_by_actress); history kind `watch` + webhook notify. API `GET /api/watch`, `POST /api/watch/{add,remove,toggle,check}`.
 - Git: `origin` = upstream `Alos21750/UAV-Downloader` (read-only); push to `fork` = `TeeScape/UAV-Downloader`.
 
 ## Good Ideas for Next Session (Optional Backlog)

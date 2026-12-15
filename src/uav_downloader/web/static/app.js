@@ -35,7 +35,7 @@ function notice(message, isOk) { clearTimeout(noticeTimer); const el = $("notice
 function fmtBytes(n) { const v = Number(n || 0); if (v >= 1073741824) return (v / 1073741824).toFixed(2) + " GB"; if (v >= 1048576) return (v / 1048576).toFixed(1) + " MB"; if (v >= 1024) return (v / 1024).toFixed(1) + " KB"; return v + " B"; }
 function fmtTime(ts) { return ts ? new Date(ts * 1000).toLocaleString() : ""; }
 function fmtSecShort(sec) { const s = Math.max(0, Math.floor(Number(sec || 0))); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60; const pad = n => String(n).padStart(2, "0"); return h ? h + ":" + pad(m) + ":" + pad(r) : pad(m) + ":" + pad(r); }
-function disconnect() { session++; readSeq++; lastView=null; libData=null; histData=[]; fmPath=""; fmData=null; fmEditingPath=""; editingSubPath=""; wmDragging=false; libSelected.clear(); ppSelected.clear(); fmSelected.clear(); openStudios.clear(); studioTabs.clear(); wmState.clear(); ppPath=[{id:"",name:"PikPak"}]; ppItems=[]; ppNext=""; busy=false; token=""; clearToken(); $("token").value=""; clearTimeout(timer); clearTimeout(libTimer); clearTimeout(ppTimer); clearTimeout(sysTimer); $("connect").disabled=false; $("app-shell").hidden=true; if($("nav-tabs"))$("nav-tabs").hidden=true; $("disconnect").hidden=true; if($("notify-btn"))$("notify-btn").hidden=true; if($("admin-user-pill"))$("admin-user-pill").hidden=true; if($("admin-view"))$("admin-view").hidden=true; if($("global-jobs")){$("global-jobs").hidden=true;$("global-jobs").replaceChildren();} $("sys-gauge").hidden=true; $("auth").hidden=false; $("jobs").replaceChildren(); $("lib-list").replaceChildren(); $("pp-list").replaceChildren(); if($("fm-list"))$("fm-list").replaceChildren(); if($("fm-editor"))$("fm-editor").hidden=true; if($("hist-list"))$("hist-list").replaceChildren(); $("lib-editor").hidden=true; closeVideoPlayer(); closeFmPlayer(); }
+function disconnect() { session++; readSeq++; lastView=null; libData=null; histData=[]; fmPath=""; fmData=null; fmEditingPath=""; editingSubPath=""; wmDragging=false; libSelected.clear(); ppSelected.clear(); fmSelected.clear(); openStudios.clear(); studioTabs.clear(); wmState.clear(); ppPath=[{id:"",name:"PikPak"}]; ppItems=[]; ppNext=""; busy=false; token=""; clearToken(); $("token").value=""; clearTimeout(timer); clearTimeout(libTimer); clearTimeout(ppTimer); clearTimeout(sysTimer); clearTimeout(watchTimer); watchTimer=null; if($("watch-list"))$("watch-list").replaceChildren(); $("connect").disabled=false; $("app-shell").hidden=true; if($("nav-tabs"))$("nav-tabs").hidden=true; $("disconnect").hidden=true; if($("notify-btn"))$("notify-btn").hidden=true; if($("admin-user-pill"))$("admin-user-pill").hidden=true; if($("admin-view"))$("admin-view").hidden=true; if($("global-jobs")){$("global-jobs").hidden=true;$("global-jobs").replaceChildren();} $("sys-gauge").hidden=true; $("auth").hidden=false; $("jobs").replaceChildren(); $("lib-list").replaceChildren(); $("pp-list").replaceChildren(); if($("fm-list"))$("fm-list").replaceChildren(); if($("fm-editor"))$("fm-editor").hidden=true; if($("hist-list"))$("hist-list").replaceChildren(); $("lib-editor").hidden=true; closeVideoPlayer(); closeFmPlayer(); }
 async function api(path, body) {
   const requestSession=session;
   const response = await fetch(path, {method:body === undefined ? "GET" : "POST", cache:"no-store", credentials:"omit", headers:{"Authorization":authHeader(),"X-Requested-With":"fetch","Content-Type":"application/json"}, body:body === undefined ? undefined : JSON.stringify(body)});
@@ -1272,7 +1272,55 @@ async function refreshSystem() {
   } catch (_) {}
   if (token) sysTimer = setTimeout(refreshSystem, 5000);
 }
-async function refresh() { clearTimeout(timer);if(!token)return;const id=++readSeq;try{const data=await api("/api/queue");if(id===readSeq)render(data);}catch(error){if(id===readSeq)notice(error.message);}finally{if(token&&id===readSeq)timer=setTimeout(refresh,2000);}}
+// ---- Watch lists ----
+let watchTimer = null;
+function renderWatches(data) {
+  const box = $("watch-list"); if (!box) return;
+  const rows = (data && data.watches) || [];
+  if ($("watch-meta")) $("watch-meta").textContent = rows.length ? rows.filter((w) => w.enabled).length + " active · " + rows.length + " total" : "Auto-queue new uploads from an actress, tag or search page";
+  const frag = document.createDocumentFragment();
+  if (!rows.length) frag.append(node("p", "No watches yet.", "hint"));
+  for (const w of rows) {
+    const row = node("div", undefined, "watch-row" + (w.enabled ? "" : " off"));
+    const main = node("div", undefined, "watch-main");
+    const head = node("div", undefined, "watch-head");
+    head.append(node("span", w.label || w.url, "watch-label"), node("span", w.site, "lib-badge"), node("span", w.checking ? "Checking…" : (w.enabled ? "Every " + w.interval_h + "h" : "Paused"), "status " + (w.checking ? "running" : w.enabled ? "scheduled" : "cancelled")));
+    const link = node("p", w.url, "watch-url");
+    const meta = node("p", (w.last_check ? "Checked " + fmtTime(w.last_check) : "Not checked yet") + " · " + (w.last_status || "") + " · queued " + (w.total_queued || 0) + " total" + (w.enabled && w.next_check ? " · next " + fmtTime(w.next_check) : ""), "meta");
+    main.append(head, link, meta);
+    const acts = node("div", undefined, "actions");
+    const chk = node("button", "Check now"); chk.disabled = !!w.checking; chk.onclick = () => watchAction("/api/watch/check", {id: w.id});
+    const tog = node("button", w.enabled ? "Pause" : "Resume"); tog.onclick = () => watchAction("/api/watch/toggle", {id: w.id, enabled: !w.enabled});
+    const del = node("button", "Remove", "danger"); del.onclick = () => { if (confirm("Stop watching " + (w.label || w.url) + "?")) watchAction("/api/watch/remove", {id: w.id}); };
+    acts.append(chk, tog, del);
+    row.append(main, acts); frag.append(row);
+  }
+  box.replaceChildren(frag);
+}
+async function loadWatches() {
+  clearTimeout(watchTimer);
+  if (!token || !$("watch-list")) return;
+  try { renderWatches(await api("/api/watch")); } catch (e) { /* keep last view */ }
+  finally { if (token) watchTimer = setTimeout(loadWatches, 15000); }
+}
+async function watchAction(path, body) {
+  try { notice(""); renderWatches(await api(path, body)); if (path === "/api/watch/check") setTimeout(loadWatches, 4000); }
+  catch (e) { notice(e.message); }
+}
+if ($("watch-add")) $("watch-add").onclick = async () => {
+  const url = ($("watch-url").value || "").trim();
+  if (!url) { notice("Paste a listing URL to watch"); return; }
+  const body = {url, interval_h: Number($("watch-interval").value) || 24, subtitle_mode: $("watch-sub").value};
+  const label = ($("watch-label").value || "").trim(); if (label) body.label = label;
+  try {
+    notice(""); renderWatches(await api("/api/watch/add", body));
+    $("watch-url").value = ""; $("watch-label").value = "";
+    notice("Watching — first check runs now and saves a baseline", true);
+    setTimeout(loadWatches, 5000);
+  } catch (e) { notice(e.message); }
+};
+async function refresh() {
+  if (!watchTimer && token) watchTimer = setTimeout(loadWatches, 1200); clearTimeout(timer);if(!token)return;const id=++readSeq;try{const data=await api("/api/queue");if(id===readSeq)render(data);}catch(error){if(id===readSeq)notice(error.message);}finally{if(token&&id===readSeq)timer=setTimeout(refresh,2000);}}
 async function action(path,body,okMessage) {if(busy)return false;const active=session;busy=true;try{await api(path,body);if(active===session){await refresh();notice(okMessage || "", !!okMessage);return true;}return false;}catch(error){if(active===session)notice(error.message);return false;}finally{if(active===session)busy=false;}}
 async function connectWithBasic(user, pass, silent, preEncoded) {
   if($("connect").disabled)return;

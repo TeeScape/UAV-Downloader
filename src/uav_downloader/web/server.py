@@ -39,6 +39,7 @@ from . import metrics as metrics_mod
 from . import notify as notify_mod
 from . import pikpak as pikpak_mod
 from . import task_store as task_store_mod
+from . import watch as watch_mod
 from .ui import HTML, CSS, JS, FAVICON_SVG
 
 MAX_BODY = 256 * 1024
@@ -122,6 +123,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         history=history_log,
         heavy_lock=heavy_lock,
     )
+    watch_mgr = watch_mod.WatchManager(state_dir, queue, history=history_log, notifier=notifier)
     pikpak_runner = pikpak_mod.PikPakPullRunner(
         queue.root,
         subtitle_runner,
@@ -348,6 +350,9 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
             elif self.path == '/api/library':
                 if self._auth():
                     self._send(200, _library_payload())
+            elif self.path == '/api/watch':
+                if self._auth():
+                    self._send(200, watch_mgr.list())
             elif self.path == '/api/pikpak/status':
                 if self._auth():
                     self._send(200, {
@@ -914,6 +919,20 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         raise ValueError('Expected an empty object')
                     removed = history_log.clear()
                     self._send(200, {'cleared': removed, 'entries': [], 'total': 0})
+                    return
+                elif self.path == '/api/watch/add':
+                    self._send(200, watch_mgr.add(data))
+                    return
+                elif self.path in {'/api/watch/remove', '/api/watch/check'}:
+                    if set(data) != {'id'} or not isinstance(data['id'], str):
+                        raise ValueError('Expected only id')
+                    fn = watch_mgr.remove if self.path == '/api/watch/remove' else watch_mgr.check_now
+                    self._send(200, fn(data['id']))
+                    return
+                elif self.path == '/api/watch/toggle':
+                    if set(data) != {'id', 'enabled'} or not isinstance(data['id'], str):
+                        raise ValueError('Expected id and enabled')
+                    self._send(200, watch_mgr.set_enabled(data['id'], data['enabled']))
                     return
                 elif self.path == '/api/system/cleanup':
                     if not set(data) <= {'dry_run'}:

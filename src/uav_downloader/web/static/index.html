@@ -54,6 +54,16 @@
 <section><div class="section-head"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg><span>Download Queue</span></h2><div class="actions"><button id="clear-failed" type="button">Clear failed</button><button id="clear" class="icon-btn" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg><span>Clear finished</span></button></div></div>
 <div id="halted" hidden><p>Storage error: queue halted. Check disk health and free space before continuing.</p><button id="resume">Disk checked — resume queue</button></div>
 <div id="jobs"></div></section>
+<section id="watch-card" class="watch-card"><div class="section-head"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span>Watch Lists</span></h2><span id="watch-meta" class="meta">Auto-queue new uploads from an actress, tag or search page</span></div>
+<div class="watch-form">
+<input id="watch-url" type="url" placeholder="https://jable.tv/models/… or missav / supjav / hanime1 listing URL">
+<input id="watch-label" type="text" maxlength="80" placeholder="Label (optional)">
+<select id="watch-interval" title="Check every"><option value="6">Every 6h</option><option value="12">Every 12h</option><option value="24" selected>Every 24h</option></select>
+<select id="watch-sub" title="Auto subtitles"><option value="none">Subtitles: None</option><option value="th">Subtitles: Thai</option><option value="ja">Subtitles: Japanese</option></select>
+<button id="watch-add" class="primary" type="button">Watch</button>
+</div>
+<p class="hint watch-hint">First check only saves what is already on the page; later uploads are queued (max 20 per check, duplicates skipped).</p>
+<div id="watch-list"></div></section>
 </div>
 <div id="library-view" hidden>
 <div class="lib-toolbar">
@@ -192,7 +202,7 @@
 <p id="hist-stats" class="meta">Loading history…</p>
 <div class="hist-filters">
 <input id="hist-search" type="search" placeholder="Search filename, URL, or detail…">
-<select id="hist-kind"><option value="">All types</option><option value="download">Web Download</option><option value="pikpak">PikPak Pull</option><option value="upload">Browser Upload</option><option value="convert">Convert MP4</option><option value="subtitle">AI Subtitle</option><option value="enhance">AI Enhance</option><option value="export">Cloud Export</option><option value="cleanup">Temp Cleanup</option><option value="admin">Admin</option></select>
+<select id="hist-kind"><option value="">All types</option><option value="download">Web Download</option><option value="pikpak">PikPak Pull</option><option value="upload">Browser Upload</option><option value="convert">Convert MP4</option><option value="subtitle">AI Subtitle</option><option value="enhance">AI Enhance</option><option value="export">Cloud Export</option><option value="cleanup">Temp Cleanup</option><option value="watch">Watch List</option><option value="admin">Admin</option></select>
 <select id="hist-status"><option value="">All statuses</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select>
 </div>
 <div id="hist-list"></div>
