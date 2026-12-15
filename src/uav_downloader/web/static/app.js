@@ -66,7 +66,31 @@ function switchAdminSection(sec) {
     if ($("admin-pane-" + k)) $("admin-pane-" + k).hidden = k !== sec;
   }
 }
+function renderHealth(h) {
+  const list = $("health-list"), sum = $("health-summary"); if (!list || !sum) return;
+  const state = h.running ? "Running…" : h.ok === true ? "All checks passing" : h.ok === false ? "FAILING" : "Not run yet";
+  sum.textContent = state + (h.last_run ? " · last " + fmtTime(h.last_run) : "") + (h.next_run && !h.running ? " · next " + fmtTime(h.next_run) : "") + (h.note ? " · " + h.note : "");
+  sum.className = "meta" + (h.ok === false && !h.running ? " health-bad" : "");
+  if ($("health-run")) $("health-run").disabled = !!h.running;
+  const frag = document.createDocumentFragment();
+  for (const r of h.results || []) {
+    const row = node("div", undefined, "health-row");
+    row.append(node("span", r.status === "ok" ? "OK" : r.status === "fail" ? "FAIL" : "SKIP", "status " + (r.status === "ok" ? "completed" : r.status === "fail" ? "failed" : "cancelled")), node("strong", r.name), node("span", r.detail, "meta"));
+    frag.append(row);
+  }
+  list.replaceChildren(frag);
+}
+let healthTimer = null;
+async function loadHealth() {
+  clearTimeout(healthTimer);
+  if (!token || !$("health-list")) return;
+  try { const h = await api("/api/health/subtitles"); renderHealth(h); if (h.running) healthTimer = setTimeout(loadHealth, 3000); } catch (_) {}
+}
+if ($("health-run")) $("health-run").onclick = async () => {
+  try { notice(""); renderHealth(await api("/api/health/subtitles/run", {})); healthTimer = setTimeout(loadHealth, 3000); } catch (e) { notice(e.message); }
+};
 async function refreshAdmin() {
+  loadHealth();
   if (!token) return;
   try {
     const reqs = [api("/api/admin/info"), api("/api/notify/config"), api("/api/system")];

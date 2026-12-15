@@ -233,6 +233,10 @@
 <div><strong>Storage &amp; Temp Cleanup</strong> <span id="cleanup-status" class="meta">Scan for orphaned de-mosaic checkpoints and .part files.</span></div>
 <div class="actions"><button id="cleanup-scan" type="button">Scan Temp Files</button><button id="cleanup-run" class="danger" type="button">Clean Temp Files</button></div>
 </div>
+<div class="health-card">
+<div class="health-head"><div><strong>AI Subtitle Self-Test</strong> <span id="health-summary" class="meta">Runs daily: ffmpeg → Whisper → Groq. Alerts on failure.</span></div><button id="health-run" type="button">Run now</button></div>
+<div id="health-list" class="health-list"></div>
+</div>
 </section>
 <section id="admin-pane-account" hidden>
 <div class="section-head"><h2>Account &amp; Basic Auth</h2><span id="ad-cred-status" class="meta">PBKDF2-SHA256 · chmod 600</span></div>

@@ -73,6 +73,7 @@
 - **Scheduled downloads:** `start_at` on jobs (UI: Now / +1h / +3h / +6h / At time), `Scheduled` badge, `POST /api/start-now`, persisted across restart (max 7 days ahead).
 - Queue restart now restores all auto-pipeline settings (`subtitle_mode`, `auto_*`, `organize_by_actress`, `delete_after_export`), not just url/quality/workers/limit.
 - **Watch Lists** (`web/watch.py`, `state/watch.json`): poll Jable/MissAV/SupJav/Hanime1 listing pages every 6/12/24h via each site's `*Browser.fetch_page`; first check = baseline only; new uploads → `queue.add_checked` (max 20/check, dup-skip, organize_by_actress); history kind `watch` + webhook notify. API `GET /api/watch`, `POST /api/watch/{add,remove,toggle,check}`.
+- **AI Subtitle Self-Test** (`web/healthcheck.py`, `state/health.json`): daily (first run 15 min after boot) ffmpeg→`_extract_audio`→`_load_wav_for_whisper`→faster-whisper on a 3s clip + Groq `/models` key check; skips while subtitle/heavy job runs; webhook alert on first failure + on recovery; Admin › Overview card with Run now. `UAV_HEALTHCHECK=0` disables. Fix for PyAV 19 `metadata_errors` TypeError: pass decoded float32 array to `model.transcribe`.
 - Git: `origin` = upstream `Alos21750/UAV-Downloader` (read-only); push to `fork` = `TeeScape/UAV-Downloader`.
 
 ## Good Ideas for Next Session (Optional Backlog)
