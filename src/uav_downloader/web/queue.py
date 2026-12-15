@@ -20,6 +20,11 @@ from .library import VIDEO_EXTENSIONS
 MAX_JOBS = 1000
 MAX_STATE_BYTES = 2 * 1024 * 1024
 MAX_SCHEDULE_AHEAD = 7 * 24 * 3600
+# Job settings restored from queue.json (start_at is restored separately).
+_PERSISTED_SETTINGS = (
+    'url', 'resolution', 'max_workers', 'speed_limit_mib', 'organize_by_actress',
+    'subtitle_mode', 'auto_enhance', 'auto_mux', 'auto_export', 'delete_after_export',
+)
 TERMINAL = {'completed', 'failed', 'cancelled', 'interrupted'}
 CLEARABLE = {'completed', 'cancelled'}
 STATUSES = TERMINAL | {'pending', 'running', 'cancelling'}
@@ -305,8 +310,7 @@ class QueueManager:
                 raise ValueError('Invalid queue state')
             seen = set()
             for saved in data['jobs']:
-                settings = validate_job({k: saved[k] for k in
-                                         ('url', 'resolution', 'max_workers', 'speed_limit_mib')})
+                settings = validate_job({k: saved[k] for k in _PERSISTED_SETTINGS if k in saved})
                 identity = str(uuid.UUID(saved['id']))
                 if identity in seen or saved['status'] not in STATUSES:
                     raise ValueError('Invalid queue identity/status')

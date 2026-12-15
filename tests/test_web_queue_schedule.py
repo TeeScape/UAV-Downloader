@@ -67,3 +67,21 @@ def test_start_now_and_persistence(tmp_path):
         q2.close()
     finally:
         q.close()
+
+
+def test_pipeline_settings_survive_restart(tmp_path):
+    (tmp_path / 'dl').mkdir(); (tmp_path / 'st').mkdir()
+    ran = []
+    q = _queue(tmp_path, ran)
+    raw = {'url': URL, 'start_at': time.time() + 3600, 'subtitle_mode': 'th',
+           'organize_by_actress': True, 'delete_after_export': True}
+    q.add([raw])
+    q.close()
+    q2 = _queue(tmp_path, ran)
+    try:
+        job = q2.snapshot()['jobs'][0]
+        assert job['subtitle_mode'] == 'th'
+        assert job['organize_by_actress'] is True
+        assert job['delete_after_export'] is True
+    finally:
+        q2.close()

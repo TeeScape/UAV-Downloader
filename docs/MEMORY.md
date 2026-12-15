@@ -67,8 +67,12 @@
 
 ---
 
+## Shipped 2026-12-15
+- **Subtitle cue table editor** (Table / Raw toggle, click-to-seek, follow video, per-cue time/text edit, delete cue).
+- **Library batch actions** polish: shared `runLibBatch` runner with progress, result summary, skip no-op items (already MP4 / already has TH sub), failed items stay selected.
+- **Scheduled downloads:** `start_at` on jobs (UI: Now / +1h / +3h / +6h / At time), `Scheduled` badge, `POST /api/start-now`, persisted across restart (max 7 days ahead).
+- Queue restart now restores all auto-pipeline settings (`subtitle_mode`, `auto_*`, `organize_by_actress`, `delete_after_export`), not just url/quality/workers/limit.
+- Git: `origin` = upstream `Alos21750/UAV-Downloader` (read-only); push to `fork` = `TeeScape/UAV-Downloader`.
+
 ## Good Ideas for Next Session (Optional Backlog)
-_Previous backlog (Softsub/Hardsub Mux, Subtitle Time-Shift + Find & Replace, Disk Guard + Temp Cleanup) shipped in `fb91532`._
-1. **Subtitle cue editor per line:** table view (time + text) with click-to-seek in the video player, instead of raw `.srt` textarea.
-2. **Batch actions in Library:** multi-select rows → AI Subtitle / Convert / Cloud Backup for many files at once.
-3. **Scheduled downloads:** queue jobs to start at a set time (off-peak) to avoid contention with heavy Lada/Whisper jobs.
+_Empty — add new ideas here._
