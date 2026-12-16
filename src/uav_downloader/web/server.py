@@ -18,6 +18,7 @@ from .library import (
     LibrarySubtitleRunner,
     TranslationLlmStore,
     MAX_SUBTITLE_BYTES,
+    COVER_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
     VIDEO_EXTENSIONS,
     delete_library_item,
@@ -42,6 +43,8 @@ from . import task_store as task_store_mod
 from . import watch as watch_mod
 from . import healthcheck as health_mod
 from . import rapidgator as rapidgator_mod
+from . import disk_forecast as disk_forecast_mod
+from . import state_backup as state_backup_mod
 from .ui import HTML, CSS, JS, FAVICON_SVG
 
 MAX_BODY = 256 * 1024
@@ -126,11 +129,21 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         heavy_lock=heavy_lock,
     )
     rg_store = rapidgator_mod.configure(state_dir)
+    state_bk = state_backup_mod.StateBackup(
+        state_dir, notifier=notifier, history=history_log,
+        autostart=os.environ.get('UAV_STATE_BACKUP', '1') != '0',
+    )
     health = health_mod.SubtitleHealthCheck(
         state_dir, notifier=notifier, history=history_log,
         is_busy=lambda: subtitle_runner.snapshot().get('status') == 'running' or heavy_lock.locked(),
         translator_profile=translator_store.build_profile,
+        extra_checks=[('State backup', state_bk.health)],
         autostart=os.environ.get('UAV_HEALTHCHECK', '1') != '0',
+    )
+    disk_fc = disk_forecast_mod.DiskForecast(
+        state_dir, queue.root, notifier=notifier, history=history_log,
+        threshold_alert=lambda: metrics_mod.check_disk_alert(metrics_mod.system_metrics(queue.root), notifier),
+        autostart=os.environ.get('UAV_DISK_FORECAST', '1') != '0',
     )
     watch_mgr = watch_mod.WatchManager(state_dir, queue, history=history_log, notifier=notifier)
     pikpak_runner = pikpak_mod.PikPakPullRunner(
@@ -218,6 +231,37 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
             stream_tickets[tok] = (path, mime, is_vtt, now + 6 * 3600)
         return tok
 
+    cover_keys: dict[str, float] = {}
+    cover_paths: dict[str, str] = {}
+    cover_secret = secrets.token_bytes(32)
+
+    def _cover_key() -> str:
+        now = time.monotonic()
+        with stream_lock:
+            for k in [k for k, exp in cover_keys.items() if exp < now]:
+                cover_keys.pop(k, None)
+            live = [k for k, exp in cover_keys.items() if exp - now > 3600]
+            if live:
+                return live[0]
+            key = secrets.token_urlsafe(24)
+            cover_keys[key] = now + 12 * 3600
+            return key
+
+    def _attach_covers(payload: dict) -> None:
+        key = _cover_key()
+        fresh: dict[str, str] = {}
+        for v in payload.get('videos') or []:
+            rel = v.pop('cover', '')
+            if not rel:
+                v['cover_url'] = ''
+                continue
+            cid = hmac.new(cover_secret, rel.encode('utf-8'), hashlib.sha256).hexdigest()[:24]
+            fresh[cid] = rel
+            v['cover_url'] = f'/api/cover/{key}/{cid}'
+        with stream_lock:
+            cover_paths.clear()
+            cover_paths.update(fresh)
+
     def _library_payload():
         from uav_downloader.subtitles import engine as subtitle_engine
         enh_caps = enhance_mod.capabilities()
@@ -227,6 +271,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         conv_snap = convert_runner.snapshot()
         sub_snap = subtitle_runner.snapshot()
         payload = scan_library(queue.root, sub_snap)
+        _attach_covers(payload)
         payload['enhance_task'] = enh_snap
         payload['enhance_capabilities'] = enh_caps
         payload['convert_task'] = conv_snap
@@ -257,7 +302,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
             self.send_response(status)
             self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(payload)))
-            self.send_header('Cache-Control', 'no-store')
+            extra_headers = dict(extra_headers or {})
+            self.send_header('Cache-Control', extra_headers.pop('Cache-Control', 'no-store'))
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Referrer-Policy', 'no-referrer')
             self.send_header('X-Frame-Options', 'DENY')
@@ -362,6 +408,9 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
             elif self.path == '/api/rapidgator':
                 if self._auth():
                     self._send(200, rg_store.status())
+            elif self.path == '/api/backup/state':
+                if self._auth():
+                    self._send(200, state_bk.status())
             elif self.path == '/api/health/subtitles':
                 if self._auth():
                     self._send(200, health.status())
@@ -413,6 +462,9 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                                 'preview': [],
                             })
                     sys_data['active_tasks'] = active
+                    fc = disk_fc.estimate(free=sys_data.get('disk_free') or None)
+                    sys_data['disk_growth_per_day'] = fc['growth_bytes_per_day']
+                    sys_data['disk_full_in_hours'] = fc['full_in_hours']
                     metrics_mod.check_disk_alert(sys_data, notifier)
                     self._send(200, sys_data)
             elif self.path == '/api/notify/config':
@@ -431,6 +483,21 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         'entries': history_log.list(limit=300),
                         'total': history_log.count(),
                     })
+            elif self.path.startswith('/api/cover/'):
+                parts = self.path[len('/api/cover/'):].split('/')
+                with stream_lock:
+                    valid = (len(parts) == 2 and cover_keys.get(parts[0], 0) > time.monotonic())
+                    rel = cover_paths.get(parts[1]) if valid else None
+                try:
+                    target = resolve_safe_path(queue.root, rel, must_exist=True) if rel else None
+                except (ValueError, OSError):
+                    target = None
+                if (target is None or not target.is_file()
+                        or target.suffix.lower() not in COVER_EXTENSIONS or target.stat().st_size > 8 * 1024 * 1024):
+                    self._send(404, {'error': 'Cover not found'})
+                    return
+                ctype = {'.png': 'image/png', '.webp': 'image/webp'}.get(target.suffix.lower(), 'image/jpeg')
+                self._send(200, target.read_bytes(), ctype, {'Cache-Control': 'private, max-age=3600'})
             elif self.path.startswith('/api/frame/'):
                 ticket = self.path[len('/api/frame/'):]
                 with stream_lock:
@@ -934,6 +1001,11 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         raise ValueError('Expected an empty object')
                     removed = history_log.clear()
                     self._send(200, {'cleared': removed, 'entries': [], 'total': 0})
+                    return
+                elif self.path == '/api/backup/state/run':
+                    if data:
+                        raise ValueError('Expected an empty object')
+                    self._send(202, state_bk.run_now())
                     return
                 elif self.path == '/api/rapidgator':
                     try:

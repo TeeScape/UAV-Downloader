@@ -80,6 +80,14 @@ function renderHealth(h) {
   }
   list.replaceChildren(frag);
 }
+function diskForecastText(s) {
+  const g = s && s.disk_growth_per_day;
+  if (g === null || g === undefined) return "";
+  if (g <= 0) return " · not growing";
+  const h = s.disk_full_in_hours;
+  const eta = h === null || h === undefined ? "" : (h < 48 ? " · full in ~" + Math.round(h) + " h" : " · full in ~" + Math.round(h / 24) + " d");
+  return " · +" + fmtBytes(g) + "/day" + eta;
+}
 let healthTimer = null;
 async function loadHealth() {
   clearTimeout(healthTimer);
@@ -88,6 +96,22 @@ async function loadHealth() {
 }
 if ($("health-run")) $("health-run").onclick = async () => {
   try { notice(""); renderHealth(await api("/api/health/subtitles/run", {})); healthTimer = setTimeout(loadHealth, 3000); } catch (e) { notice(e.message); }
+};
+let backupTimer = null;
+function renderBackup(b) {
+  const el = $("bk-status"); if (!el || !b) return;
+  const state = b.running ? "Backing up…" : b.ok === true ? "OK" : b.ok === false ? "FAILED" : "Not run yet";
+  el.textContent = state + (b.detail ? " · " + b.detail : "") + (b.last_run ? " · last " + fmtTime(b.last_run) : "") + (b.remote ? " · " + b.remote : "");
+  el.className = "meta" + (b.ok === false && !b.running ? " health-bad" : "");
+  if ($("bk-run")) $("bk-run").disabled = !!b.running;
+}
+async function loadBackup() {
+  clearTimeout(backupTimer);
+  if (!token || !$("bk-status")) return;
+  try { const b = await api("/api/backup/state"); renderBackup(b); if (b.running) backupTimer = setTimeout(loadBackup, 2000); } catch (_) {}
+}
+if ($("bk-run")) $("bk-run").onclick = async () => {
+  try { notice(""); renderBackup(await api("/api/backup/state/run", {})); backupTimer = setTimeout(loadBackup, 1500); } catch (e) { notice(e.message); }
 };
 function fmtGB(b) { const n = Number(b); return Number.isFinite(n) && n > 0 ? (n / 1073741824).toFixed(1) + " GB" : "?"; }
 function renderRapidgator(st) {
@@ -120,7 +144,7 @@ if ($("rg-clear")) $("rg-clear").onclick = async () => {
   try { renderRapidgator(await api("/api/rapidgator", {clear: true})); $("rg-login").value = ""; $("rg-login").placeholder = "you@example.com"; notice("Rapidgator account removed", true); } catch (e) { notice(e.message); }
 };
 async function refreshAdmin() {
-  loadHealth(); loadRapidgator();
+  loadHealth(); loadRapidgator(); loadBackup();
   if (!token) return;
   try {
     const reqs = [api("/api/admin/info"), api("/api/notify/config"), api("/api/system")];
@@ -134,7 +158,7 @@ async function refreshAdmin() {
     if ($("ad-stat-user")) $("ad-stat-user").textContent = authUser;
     if ($("ad-stat-auth")) $("ad-stat-auth").textContent = info.has_custom_credentials ? "Basic Auth (Custom)" : "Basic Auth (Default)";
     if ($("ad-stat-uptime")) $("ad-stat-uptime").textContent = fmtSecShort(info.uptime_seconds || 0);
-    if ($("ad-stat-disk") && sys) $("ad-stat-disk").textContent = fmtBytes(sys.disk_free || 0) + " (" + Number(sys.disk_used_pct || 0).toFixed(0) + "% used)";
+    if ($("ad-stat-disk") && sys) $("ad-stat-disk").textContent = fmtBytes(sys.disk_free || 0) + " (" + Number(sys.disk_used_pct || 0).toFixed(0) + "% used)" + diskForecastText(sys);
     if ($("ad-new-user")) $("ad-new-user").value = authUser;
     const st = (info && info.settings) || {};
     if ($("ad-proxy-123av")) $("ad-proxy-123av").value = st.proxy_123av || "";
@@ -363,6 +387,51 @@ function syncSettingsUI(subCaps) {
   if ($("tx-openai-model") && sc.openai_model) $("tx-openai-model").value = sc.openai_model;
   if ($("tx-groq-model") && sc.groq_llm_model) $("tx-groq-model").value = sc.groq_llm_model;
 }
+let libView = (() => { try { return localStorage.getItem("uav_lib_view") === "grid" ? "grid" : "list"; } catch (_) { return "list"; } })();
+function setLibView(view) {
+  libView = view === "grid" ? "grid" : "list";
+  try { localStorage.setItem("uav_lib_view", libView); } catch (_) {}
+  for (const [id, val] of [["lib-view-list", "list"], ["lib-view-grid", "grid"]]) {
+    const b = $(id); if (!b) continue;
+    b.className = libView === val ? "active" : ""; b.setAttribute("aria-selected", String(libView === val));
+  }
+  renderLibrary();
+}
+function libTile(v) {
+  const tile = node("article", undefined, "lib-tile" + (libSelected.has(v.path) ? " selected" : ""));
+  tile.dataset.videoPath = v.path;
+  const cover = node("button", undefined, "lib-tile-cover");
+  cover.type = "button"; cover.title = "Play " + v.name;
+  cover.onclick = () => openVideoPlayer(v.path);
+  if (v.cover_url) {
+    const img = document.createElement("img");
+    img.loading = "lazy"; img.decoding = "async"; img.alt = ""; img.src = v.cover_url;
+    img.onerror = () => img.replaceWith(node("span", "No cover", "lib-tile-nocover"));
+    cover.append(img);
+  } else cover.append(node("span", "No cover", "lib-tile-nocover"));
+  const chk = document.createElement("input");
+  chk.type = "checkbox"; chk.className = "sel-chk"; chk.checked = libSelected.has(v.path);
+  chk.title = "Select";
+  chk.onclick = e => e.stopPropagation();
+  chk.onchange = () => { if (chk.checked) libSelected.add(v.path); else libSelected.delete(v.path); tile.className = "lib-tile" + (chk.checked ? " selected" : ""); updateLibBatchBar(); };
+  cover.append(chk);
+  const body = node("div", undefined, "lib-tile-body");
+  body.append(node("span", v.code || (v.name.split(".").pop() || "").toUpperCase(), "lib-tile-code"));
+  const title = node("p", v.name, "lib-tile-title"); title.title = v.name;
+  body.append(title, node("span", fmtBytes(v.size) + " · " + fmtTime(v.mtime), "lib-tile-meta"));
+  const tags = node("div", undefined, "lib-tile-tags");
+  for (const a of (v.actresses || []).slice(0, 2)) tags.append(node("span", a, "actress-tag"));
+  for (const bg of (v.badges || [])) tags.append(node("span", bg, "lib-badge"));
+  if (tags.childNodes.length) body.append(tags);
+  const acts = node("div", undefined, "lib-tile-actions");
+  const play = node("button", "Play"); play.type = "button"; play.onclick = () => openVideoPlayer(v.path);
+  const more = node("button", "Studio"); more.type = "button"; more.title = "Open in list view with the Action Studio";
+  more.onclick = () => { $("lib-search").value = v.code || v.stem || v.name; openStudios.add(v.path); setLibView("list"); };
+  acts.append(play, more);
+  body.append(acts);
+  tile.append(cover, body);
+  return tile;
+}
 function renderLibrary() {
   if (!libData) return;
   const subCaps = libData.subtitle_capabilities || {};
@@ -434,8 +503,9 @@ function renderLibrary() {
     if (stFilter === "noth" && v.has_th_sub) return false;
     if (stFilter === "enhanced" && !v.is_enhanced) return false;
     if (!q) return true;
-    const hay = (v.name + " " + v.folder + " " + (v.actresses || []).join(" ")).toLowerCase();
-    return hay.includes(q);
+    const hay = (v.name + " " + (v.code || "") + " " + v.folder + " " + (v.actresses || []).join(" ")).toLowerCase();
+    const compact = hay.replace(/[^a-z0-9\u0080-\uffff]+/g, "");
+    return q.split(/\s+/).every(t => hay.includes(t) || compact.includes(t.replace(/[^a-z0-9\u0080-\uffff]+/g, "")));
   });
   if (sortBy === "largest") filtered.sort((a, b) => (b.size || 0) - (a.size || 0));
   else if (sortBy === "name") filtered.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
@@ -456,6 +526,14 @@ function renderLibrary() {
     list.replaceChildren(frag);
     return;
   }
+  if (libView === "grid") {
+    list.className = "lib-grid";
+    for (const v of ordered) frag.append(libTile(v));
+    list.replaceChildren(frag);
+    updateLibBatchBar();
+    return;
+  }
+  list.className = "";
   for (const v of ordered) {
     const isOpen = openStudios.has(v.path);
     const isCopy = !!(v.variant_of && shown.has(v.variant_of));
@@ -1316,7 +1394,7 @@ async function refreshSystem() {
     setGaugeBar($("g-ram-fill"), s.mem_pct);
     $("g-disk-val").textContent = fmtBytes(s.disk_free || 0) + " free" + (s.disk_warning ? " ⚠" : "");
     $("g-disk-val").className = "g-disk" + (s.disk_warning ? " warn" : "");
-    $("g-disk-val").title = s.disk_warning ? ("Low disk space (" + Number(s.disk_used_pct || 0).toFixed(1) + "% used)") : "Free disk space";
+    $("g-disk-val").title = (s.disk_warning ? ("Low disk space (" + Number(s.disk_used_pct || 0).toFixed(1) + "% used)") : "Free disk space") + diskForecastText(s);
     $("sys-gauge").hidden = false;
     const gj = $("global-jobs");
     if (gj) {
@@ -1905,6 +1983,9 @@ if ($("pp-rec-pull")) $("pp-rec-pull").onclick = () => applyPikPakRecipe("none",
 updatePikPakSummary();
 $("lib-refresh").onclick=refreshLibrary;
 $("lib-search").oninput=renderLibrary;
+if ($("lib-view-list")) $("lib-view-list").onclick = () => setLibView("list");
+if ($("lib-view-grid")) $("lib-view-grid").onclick = () => setLibView("grid");
+if ($("lib-view-grid")) setLibView(libView);
 $("lib-folder").onchange=renderLibrary;
 if ($("lib-status-filter")) $("lib-status-filter").onchange = renderLibrary;
 if ($("lib-sort")) $("lib-sort").onchange = renderLibrary;

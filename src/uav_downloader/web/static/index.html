@@ -67,8 +67,9 @@
 </div>
 <div id="library-view" hidden>
 <div class="lib-toolbar">
-<div class="lib-filters lib-filters-inline"><input id="lib-search" type="search" placeholder="Search video, code, or actress…"><select id="lib-folder"><option value="">All folders</option></select><select id="lib-status-filter"><option value="">All statuses</option><option value="th">Has Thai Sub</option><option value="noth">No Thai Sub</option><option value="enhanced">Enhanced / Clean</option></select><select id="lib-sort"><option value="newest">Newest</option><option value="largest">Largest</option><option value="name">Name A–Z</option></select></div>
+<div class="lib-filters lib-filters-inline"><input id="lib-search" type="search" placeholder="Search code (ssis123), title, or actress…"><select id="lib-folder"><option value="">All folders</option></select><select id="lib-status-filter"><option value="">All statuses</option><option value="th">Has Thai Sub</option><option value="noth">No Thai Sub</option><option value="enhanced">Enhanced / Clean</option></select><select id="lib-sort"><option value="newest">Newest</option><option value="largest">Largest</option><option value="name">Name A–Z</option></select></div>
 <div class="actions">
+<div class="seg sub-view-seg" role="tablist" aria-label="Library view"><button id="lib-view-list" type="button" role="tab" class="active" aria-selected="true">List</button><button id="lib-view-grid" type="button" role="tab" aria-selected="false">Grid</button></div>
 <button id="lib-upload-toggle" type="button">+ Upload</button>
 <button id="lib-tips-toggle" type="button">Tips</button>
 <button id="lib-refresh" type="button">Refresh</button>
@@ -235,8 +236,11 @@
 <div class="actions"><button id="cleanup-scan" type="button">Scan Temp Files</button><button id="cleanup-run" class="danger" type="button">Clean Temp Files</button></div>
 </div>
 <div class="health-card">
-<div class="health-head"><div><strong>AI Subtitle Self-Test</strong> <span id="health-summary" class="meta">Runs daily: ffmpeg → Whisper → Groq. Alerts on failure.</span></div><button id="health-run" type="button">Run now</button></div>
+<div class="health-head"><div><strong>Self-Test</strong> <span id="health-summary" class="meta">Runs daily: ffmpeg → Whisper → Groq → translator → Drive, PikPak, Rapidgator, Lada. Alerts on failure.</span></div><button id="health-run" type="button">Run now</button></div>
 <div id="health-list" class="health-list"></div>
+</div>
+<div class="health-card">
+<div class="health-head"><div><strong>State Backup</strong> <span id="bk-status" class="meta">Daily to Google Drive · queue, history, watch lists, settings (no passwords or API keys) · keeps 14 days</span></div><button id="bk-run" type="button">Back up now</button></div>
 </div>
 </section>
 <section id="admin-pane-account" hidden>

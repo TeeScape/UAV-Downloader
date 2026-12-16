@@ -27,7 +27,7 @@ def _job(tmp_path, body, resources):
     job._m3u8url = 'https://example.invalid/playlist'
     job._create_dest_folder = job.download_image = lambda: None
     job.is_target_video_exist = lambda: False
-    job._mergeMp4Chunks = lambda: True
+    job._mergeMp4Chunks = lambda **_kw: True
     calls = []
 
     def get(url, **kwargs):

@@ -1,11 +1,11 @@
 # UAV Downloader — Development Memory & Changelog
 
-*Last updated: 2026-12-09 (synced & deployed to `https://uav.teerapol-k.com` and running locally on `http://127.0.0.1:8765`).*
+*Last updated: 2026-12-16 — prod redeployed 23:31 (UTC+7 VPS clock) from the uncommitted working tree on top of `7a675f8`: Rapidgator, extended Self-test, disk forecast, State backup, Library grid/covers. Service boots in ~17 s (502 until then).*
 
 ## Current Deployment Status
 - **Production VPS (`https://uav.teerapol-k.com`):** All features below are deployed, verified (`uav-downloader.service` `active`, HTTP 200), with `faster-whisper` (`large-v3-turbo`) and Lada `lada_mosaic_restoration_model_generic_v1.2_full.pth` installed.
 - **Local Dev (`http://127.0.0.1:8765`):** Running latest code with `./download` and `./state`.
-- **Tests:** `node --check` passed; `tests/test_site_123av.py tests/test_web_*.py tests/test_subtitles_thai.py` **113 passed**; full repository `pytest` **1,629 passed** (note: `test_chinese_reuses_existing_english_without_whisper` only fails on machines whose desktop app config sets `selected_provider=openai-compatible`).
+- **Tests:** `node --check` passed; `tests/test_site_123av.py tests/test_web_*.py tests/test_subtitles_thai.py` **113 passed**; full repository `pytest` **1,664 passed, 6 skipped** (2026-12-16) (note: `test_chinese_reuses_existing_english_without_whisper` only fails on machines whose desktop app config sets `selected_provider=openai-compatible`).
 
 ---
 
@@ -77,5 +77,13 @@
 - **Rapidgator Premium** (`web/rapidgator.py`, `state/rapidgator.json` chmod 600): API v2 `user/login` → token (cached, re-login on 401) → `file/info` + `file/download`; `rapidgator.net|rg.to/file/<32hex>` accepted by `validate_job`, dispatched first in `run_download`; saves to `Rapidgator/<name>` via `.part` + HTTP Range resume; auto-subtitle for video exts. Admin › Network card (login/password typed by the user, masked). Free/CAPTCHA mode intentionally unsupported.
 - Git: `origin` = upstream `Alos21750/UAV-Downloader` (read-only); push to `fork` = `TeeScape/UAV-Downloader`.
 
-## Good Ideas for Next Session (Optional Backlog)
-_Empty — add new ideas here._
+## Shipped 2026-12-16
+- **Self-test** (`web/healthcheck.py`): + Google Drive (`rclone about`, fails at ≥95% full), PikPak login, Rapidgator premium login, Lada weights, State backup age.
+- **Disk forecast** (`web/disk_forecast.py`, `state/disk_history.json`): 30-min samples, 24 h least-squares growth → webhook "Disk filling up fast" when full < `UAV_DISK_FORECAST_HOURS` (24); also runs threshold alert without a browser open. `/api/system` + `disk_growth_per_day`, `disk_full_in_hours`. `UAV_DISK_FORECAST=0` disables.
+- **State backup** (`web/state_backup.py`): daily allowlisted tar.gz (no auth/API keys/webhook tokens; proxy fields blanked) → `gdrive:uav-state-backup/`, prune > 14 d. Admin card + `GET /api/backup/state`, `POST /api/backup/state/run`. `UAV_STATE_BACKUP=0` disables.
+- **Library grid**: `code` (`video_code()`), cover next to video (copies fall back to original), `GET /api/cover/<12h key>/<hmac id>` for `<img>`; List/Grid toggle (localStorage), compact code search (`atid188`).
+
+## Backlog (planned 2026-12-16)
+- **Phase 1 — Ops:** extend Self-test to rclone/Drive token, PikPak login, Rapidgator token, Lada weights, ffmpeg · disk-growth forecast alert · daily `state/` backup to Drive (skip/encrypt secret files).
+- **Phase 2 — Features:** unified Tasks view (convert/enhance/subtitle/export, reorder/pause) · Library search by code/actress + cover grid + tags · Watch Lists per actress + keyword/duration filter · JA→TH glossary for names + search inside subtitles · retention: delete local after N days once backed up to Drive.
+- **Phase 3 — Tech debt:** split `static/app.js` (2.2k lines; keep CSP `script-src 'self'`, no query strings) · split `server.py` router · more tests for `filemanager`, `task_store`, `rapidgator`, `healthcheck`.

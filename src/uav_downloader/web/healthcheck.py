@@ -1,4 +1,4 @@
-"""Daily self-test of the AI subtitle pipeline, with alerts on breakage.
+"""Daily self-test of the AI subtitle pipeline and cloud/de-mosaic services, with alerts.
 
 Runs the same code path real jobs use (ffmpeg audio extraction → WAV loader →
 faster-whisper transcribe) on a 3-second synthetic clip, plus a cheap Groq key
@@ -109,6 +109,96 @@ def check_translator(build_profile: Callable[[], object]) -> tuple[str, str]:
     return st, detail + (f' · model {model}' if st == 'ok' and model else '')
 
 
+def _tail(text: str, n: int = 160) -> str:
+    lines = [ln.strip() for ln in (text or '').splitlines() if ln.strip()]
+    last = lines[-1] if lines else 'no output'
+    return last if len(last) <= n else '…' + last[-n:].split(' ', 1)[-1]
+
+
+def check_gdrive(run=subprocess.run) -> tuple[str, str]:
+    """Drive export needs a live OAuth token, not just a config entry."""
+    from . import converter
+    if not converter.gdrive_available(fresh=True):
+        return 'skip', 'Google Drive rclone remote not configured'
+    remote = converter.gdrive_remote()
+    proc = run([converter.rclone_bin(), 'about', remote + ':', '--json'],
+               stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=60)
+    if proc.returncode != 0:
+        return 'fail', 'Drive token rejected or unreachable: ' + _tail(proc.stderr.decode('utf-8', 'replace'))
+    try:
+        info = json.loads(proc.stdout.decode('utf-8', 'replace') or '{}')
+        total, used = int(info.get('total') or 0), int(info.get('used') or 0)
+    except (ValueError, TypeError):
+        return 'ok', f'{remote}: reachable'
+    if total and used / total >= 0.95:
+        return 'fail', f'{remote}: Drive {used / total:.0%} full'
+    free = f' · {(total - used) / 1e9:.0f} GB free' if total else ''
+    return 'ok', f'{remote}: token OK{free}'
+
+
+def check_pikpak() -> tuple[str, str]:
+    from . import pikpak
+    if not pikpak.available():
+        return 'skip', 'PikPak CLI not installed'
+    try:
+        listing = pikpak.list_folder('')
+    except ValueError as exc:
+        return 'fail', str(exc)[:200]
+    return 'ok', f"Logged in · {len(listing['items'])} items in root"
+
+
+def check_rapidgator() -> tuple[str, str]:
+    from . import rapidgator
+    try:
+        store = rapidgator.get_store()
+    except Exception:
+        return 'skip', 'Rapidgator not set up'
+    if not store.status().get('configured'):
+        return 'skip', 'No Rapidgator account configured'
+    try:
+        store.login()
+    except rapidgator.RapidgatorError as exc:
+        return 'fail', str(exc)[:200]
+    st = store.status()
+    left = st.get('traffic_left')
+    traffic = f' · {int(left) / 1e9:.0f} GB traffic left' if str(left or '').isdigit() else ''
+    return 'ok', 'Premium login OK' + traffic
+
+
+LADA_WEIGHTS = ('lada_mosaic_detection_model_v4_accurate.pt',
+                'lada_mosaic_restoration_model_generic_v1.2_full.pth')
+
+
+def check_lada() -> tuple[str, str]:
+    from . import enhance
+    if enhance.lada_bin() is None:
+        return 'skip', 'Lada not installed'
+    wdir = enhance.lada_weights_dir()
+    missing = [w for w in LADA_WEIGHTS if not (wdir / w).is_file()]
+    if missing:
+        return 'fail', 'Missing Lada weights: ' + ', '.join(missing)
+    return 'ok', f'Lada + {len(LADA_WEIGHTS)} weights present'
+
+
+SERVICE_CHECKS: tuple[tuple[str, Callable[[], tuple[str, str]]], ...] = (
+    ('Google Drive', check_gdrive),
+    ('PikPak', check_pikpak),
+    ('Rapidgator', check_rapidgator),
+    ('De-mosaic (Lada)', check_lada),
+)
+
+
+def service_checks() -> list[tuple[str, str, str]]:
+    rows = []
+    for name, fn in SERVICE_CHECKS:
+        try:
+            st, detail = fn()
+        except Exception as exc:
+            st, detail = 'fail', f'{type(exc).__name__}: {exc}'[:200]
+        rows.append((name, st, detail))
+    return rows
+
+
 def default_checks() -> list[tuple[str, str, str]]:
     """Run all checks; returns [(name, status, detail)]. status: ok | fail | skip."""
     results: list[tuple[str, str, str]] = []
@@ -139,6 +229,7 @@ class SubtitleHealthCheck:
                  is_busy: Callable[[], bool] | None = None,
                  checks: Callable[[], list[tuple[str, str, str]]] | None = None,
                  translator_profile: Callable[[], object] | None = None,
+                 extra_checks: list[tuple[str, Callable[[], tuple[str, str]]]] | None = None,
                  autostart: bool = True):
         self.path = Path(state_dir) / 'health.json'
         self._notifier = notifier
@@ -153,6 +244,13 @@ class SubtitleHealthCheck:
                     except Exception as exc:
                         st, detail = 'fail', f'{type(exc).__name__}: {exc}'[:200]
                     rows.append(('Thai translator', st, detail))
+                rows += service_checks()
+                for name, fn in extra_checks or ():
+                    try:
+                        st, detail = fn()
+                    except Exception as exc:
+                        st, detail = 'fail', f'{type(exc).__name__}: {exc}'[:200]
+                    rows.append((name, st, detail))
                 return rows
         self._checks = checks
         self._lock = threading.Lock()
@@ -213,14 +311,14 @@ class SubtitleHealthCheck:
                 pass
         failed = [r for r in rows if r['status'] == 'fail']
         if self._history is not None:
-            self._history.record('health', 'completed' if ok else 'failed', 'AI subtitle self-test',
+            self._history.record('health', 'completed' if ok else 'failed', 'Self-test',
                                  detail='; '.join(f"{r['name']}: {r['detail']}" for r in (failed or rows))[:300])
         if self._notifier is not None:
             if not ok and was_ok is not False:
-                self._notifier.notify('failed', 'AI subtitle self-test FAILED',
+                self._notifier.notify('failed', 'UAV self-test FAILED',
                                       '\n'.join(f"{r['name']}: {r['detail']}" for r in failed))
             elif ok and was_ok is False:
-                self._notifier.notify('completed', 'AI subtitle self-test recovered', 'All checks passing again')
+                self._notifier.notify('completed', 'UAV self-test recovered', 'All checks passing again')
 
     def _loop(self) -> None:
         last = float(self._state.get('last_run') or 0)

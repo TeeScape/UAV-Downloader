@@ -37,6 +37,7 @@ def test_system_metrics_endpoint_requires_auth_and_returns_stats(tmp_path):
         assert set(data) == {
             "cpu_pct", "load1", "cores", "mem_used", "mem_total", "mem_pct",
             "disk_free", "disk_total", "disk_used_pct", "disk_warning", "active_tasks",
+            "disk_growth_per_day", "disk_full_in_hours",
         }
         assert isinstance(data["active_tasks"], list)
         assert isinstance(data["disk_warning"], bool)

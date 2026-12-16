@@ -116,6 +116,28 @@ def _sidecar_paths_for_video(video_path: Path) -> list[Path]:
 
 
 _COPY_NUMBER_RE = re.compile(r' \(\d+\)$')
+_CODE_RE = re.compile(r'(?<![A-Za-z0-9])(FC2-?PPV|[A-Za-z]{2,6})-?(\d{2,7})(?![0-9])', re.I)
+COVER_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp')
+
+
+def video_code(name: str) -> str:
+    """Normalized product code such as 'SSIS-123' from a file name ('' if none)."""
+    m = _CODE_RE.search(name)
+    if not m:
+        return ''
+    return f"{m.group(1).upper().replace('FC2PPV', 'FC2-PPV')}-{m.group(2)}"
+
+
+def find_cover(folder: Path, stem: str, names: set[str]) -> str | None:
+    """Cover saved next to the video (<stem>.jpg); converted copies fall back to the original's."""
+    cand = stem
+    while True:
+        for ext in COVER_EXTENSIONS:
+            if cand + ext in names:
+                return cand + ext
+        if '.' not in cand:
+            return None
+        cand = cand.rsplit('.', 1)[0]
 
 
 def _mark_variants(videos: list[dict]) -> None:
@@ -159,6 +181,7 @@ def scan_library(root: Path, subtitle_task: dict | None = None) -> dict:
             folders.add(folder_label)
 
         subtitles_by_stem: dict[str, list[dict]] = {}
+        name_set = set(filenames)
         for fname in sorted(filenames):
             if fname.startswith('.'):
                 continue
@@ -232,6 +255,9 @@ def scan_library(root: Path, subtitle_task: dict | None = None) -> dict:
                     tag in stem_low for tag in ('.demosaic', '.upscale', '.clean', '.softsub', '.hardsub', '.trim')
                 ),
                 'url': str(info.get('url') or ''),
+                'code': video_code(fpath.name),
+                'cover': (lambda c: (current / c).relative_to(root_resolved).as_posix() if c else '')(
+                    find_cover(current, fpath.stem, name_set)),
             })
 
     _mark_variants(videos)
