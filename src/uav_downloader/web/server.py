@@ -45,6 +45,7 @@ from . import healthcheck as health_mod
 from . import rapidgator as rapidgator_mod
 from . import disk_forecast as disk_forecast_mod
 from . import state_backup as state_backup_mod
+from . import tasks as tasks_mod
 from .ui import HTML, CSS, JS, FAVICON_SVG
 
 MAX_BODY = 256 * 1024
@@ -155,6 +156,10 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         notifier=notifier,
         history=history_log,
     )
+    task_board = tasks_mod.TaskBoard({
+        'subtitle': subtitle_runner, 'convert': convert_runner, 'enhance': enhance_runner,
+        'export': export_runner, 'pikpak': pikpak_runner,
+    })
     def _on_download_complete(job):
         rel_path = str(job.get('output_path') or '').strip()
         if not rel_path:
@@ -408,6 +413,9 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
             elif self.path == '/api/rapidgator':
                 if self._auth():
                     self._send(200, rg_store.status())
+            elif self.path == '/api/tasks':
+                if self._auth():
+                    self._send(200, task_board.snapshot())
             elif self.path == '/api/backup/state':
                 if self._auth():
                     self._send(200, state_bk.status())
@@ -1001,6 +1009,21 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         raise ValueError('Expected an empty object')
                     removed = history_log.clear()
                     self._send(200, {'cleared': removed, 'entries': [], 'total': 0})
+                    return
+                elif self.path == '/api/tasks/action':
+                    if not isinstance(data, dict) or set(data) - {'kind', 'action', 'id', 'where'}:
+                        raise ValueError('Expected kind, action, id, where')
+                    kind, act = str(data.get('kind') or ''), str(data.get('action') or '')
+                    if act == 'remove':
+                        self._send(200, task_board.remove(kind, str(data.get('id') or '')))
+                    elif act == 'move':
+                        self._send(200, task_board.move(kind, str(data.get('id') or ''), str(data.get('where') or '')))
+                    elif act == 'clear':
+                        self._send(200, task_board.clear(kind))
+                    elif act == 'stop':
+                        self._send(200, task_board.stop(kind))
+                    else:
+                        raise ValueError('Unknown task action')
                     return
                 elif self.path == '/api/backup/state/run':
                     if data:

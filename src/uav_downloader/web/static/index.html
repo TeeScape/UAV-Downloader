@@ -6,6 +6,7 @@
 <nav id="nav-tabs" class="tabs" aria-label="Workspace tabs" hidden>
 <button id="tab-downloads" class="tab active icon-btn" type="button"><span>Downloads</span><span id="dl-badge" class="nav-badge" hidden>0</span></button>
 <button id="tab-library" class="tab icon-btn" type="button"><span>Library</span></button>
+<button id="tab-tasks" class="tab icon-btn" type="button"><span>Tasks</span><span id="tasks-badge" class="nav-badge" hidden>0</span></button>
 <button id="tab-pikpak" class="tab icon-btn" type="button"><span>PikPak</span></button>
 <button id="tab-files" class="tab icon-btn" type="button"><span>Files</span></button>
 <button id="tab-history" class="tab icon-btn" type="button"><span>History</span></button>
@@ -195,6 +196,14 @@
 </div>
 <div id="pp-list"></div>
 <div class="actions mt-12"><button id="pp-more" type="button" hidden>Load more</button></div>
+</section>
+</div>
+<div id="tasks-view" hidden>
+<section>
+<div class="section-head"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3 6 1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17"/></svg><span>Background Tasks</span></h2>
+<div class="actions"><button id="tasks-refresh" type="button">Refresh</button></div></div>
+<p id="tasks-stats" class="meta">Loading tasks…</p>
+<div id="tasks-list" class="tasks-list"></div>
 </section>
 </div>
 <div id="history-view" hidden>

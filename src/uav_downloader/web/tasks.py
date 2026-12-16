@@ -1,0 +1,115 @@
+"""One view over every background runner's queue (subtitle, convert, enhance, export, PikPak).
+
+Each runner is single-worker with `_lock`, `_state` and a `_queue` list it pops from the
+front. Queued items have no ids of their own, so they are addressed by `id(item)` (hex):
+stable while the item sits in the list and never reused for another live item, which makes
+remove/move safe even if the worker pops between a list call and an action.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+KINDS = ('subtitle', 'convert', 'enhance', 'export', 'pikpak')
+LABELS = {'subtitle': 'AI Subtitle', 'convert': 'Convert', 'enhance': 'AI Enhance',
+          'export': 'Cloud Export', 'pikpak': 'PikPak Pull'}
+
+
+def describe(kind: str, item: Any) -> dict[str, str]:
+    if isinstance(item, tuple):          # subtitle: (path, rel, mode, asr, tx) · enhance: (path, rel, preset, preview, opts, cb)
+        rel = str(item[1]) if len(item) > 1 else ''
+        what = str(item[2]) if len(item) > 2 else ''
+        if kind == 'enhance' and len(item) > 3 and item[3]:
+            what += ' · preview'
+        return {'name': rel, 'detail': what}
+    if isinstance(item, dict):
+        if kind == 'pikpak':
+            steps = [s for s in (item.get('convert_preset'), item.get('enhance_preset')) if s and s != 'none']
+            if item.get('subtitle_mode') not in (None, 'none'):
+                steps.append('sub ' + str(item['subtitle_mode']))
+            if item.get('export_dest') not in (None, 'none'):
+                steps.append('→ ' + str(item['export_dest']))
+            return {'name': str(item.get('name') or item.get('id') or ''), 'detail': ' · '.join(steps)}
+        if kind == 'export':
+            return {'name': str(item.get('rel_path') or ''), 'detail': '→ ' + str(item.get('dest') or '')}
+        return {'name': str(item.get('rel_path') or ''), 'detail': str(item.get('preset') or '')}
+    return {'name': str(item), 'detail': ''}
+
+
+class TaskBoard:
+    def __init__(self, runners: dict[str, Any]):
+        self.runners = {k: r for k, r in runners.items() if k in KINDS and r is not None}
+
+    def _runner(self, kind: str):
+        r = self.runners.get(kind)
+        if r is None:
+            raise ValueError('Unknown task type')
+        return r
+
+    def snapshot(self) -> dict:
+        lanes = []
+        for kind in KINDS:
+            r = self.runners.get(kind)
+            if r is None:
+                continue
+            with r._lock:
+                state = dict(r._state)
+                queued = [{'id': format(id(it), 'x'), **describe(kind, it)} for it in r._queue]
+            running = None
+            if state.get('status') == 'running':
+                running = {
+                    'name': str(state.get('path') or state.get('name') or ''),
+                    'detail': str(state.get('preset') or state.get('mode') or state.get('dest') or ''),
+                    'stage': str(state.get('stage') or ''),
+                    'percent': int(state.get('percent') or 0),
+                    'eta': str(state.get('eta') or ''),
+                }
+            last = None
+            if state.get('status') in ('completed', 'failed', 'cancelled'):
+                last = {'status': state['status'], 'name': str(state.get('path') or state.get('name') or ''),
+                        'error': str(state.get('error') or '')[:200]}
+            lanes.append({'kind': kind, 'label': LABELS[kind], 'running': running, 'queued': queued, 'last': last})
+        return {'lanes': lanes, 'total_running': sum(1 for l in lanes if l['running']),
+                'total_queued': sum(len(l['queued']) for l in lanes)}
+
+    def _find(self, r, item_id: str) -> int:
+        for i, it in enumerate(r._queue):
+            if format(id(it), 'x') == item_id:
+                return i
+        raise ValueError('Task already started or no longer queued')
+
+    @staticmethod
+    def _persist(r) -> None:
+        fn = getattr(r, '_persist_locked', None)
+        if callable(fn):
+            fn()
+
+    def remove(self, kind: str, item_id: str) -> dict:
+        r = self._runner(kind)
+        with r._lock:
+            r._queue.pop(self._find(r, item_id))
+            self._persist(r)
+        return self.snapshot()
+
+    def move(self, kind: str, item_id: str, where: str) -> dict:
+        if where not in ('up', 'down', 'top'):
+            raise ValueError('Invalid move')
+        r = self._runner(kind)
+        with r._lock:
+            i = self._find(r, item_id)
+            item = r._queue.pop(i)
+            j = 0 if where == 'top' else max(0, min(len(r._queue), i + (-1 if where == 'up' else 1)))
+            r._queue.insert(j, item)
+            self._persist(r)
+        return self.snapshot()
+
+    def clear(self, kind: str) -> dict:
+        r = self._runner(kind)
+        with r._lock:
+            r._queue.clear()
+            self._persist(r)
+        return self.snapshot()
+
+    def stop(self, kind: str) -> dict:
+        """Cancel the running task and its queue (the runner's own cancel)."""
+        self._runner(kind).cancel()
+        return self.snapshot()

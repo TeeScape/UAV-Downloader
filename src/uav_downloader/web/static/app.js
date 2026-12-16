@@ -88,6 +88,59 @@ function diskForecastText(s) {
   const eta = h === null || h === undefined ? "" : (h < 48 ? " · full in ~" + Math.round(h) + " h" : " · full in ~" + Math.round(h / 24) + " d");
   return " · +" + fmtBytes(g) + "/day" + eta;
 }
+let tasksTimer = null;
+function taskBtn(label, title, fn, cls) {
+  const b = node("button", label, cls); b.type = "button"; if (title) b.title = title;
+  b.onclick = async () => { b.disabled = true; try { await fn(); } catch (e) { notice(e.message); } finally { b.disabled = false; } };
+  return b;
+}
+async function taskAction(body) { renderTasks(await api("/api/tasks/action", body)); }
+function renderTasks(d) {
+  const list = $("tasks-list"); if (!list || !d) return;
+  if ($("tasks-stats")) $("tasks-stats").textContent = d.total_running + " running · " + d.total_queued + " queued";
+  const frag = document.createDocumentFragment();
+  for (const lane of d.lanes || []) {
+    const box = node("article", undefined, "task-lane");
+    const head = node("div", undefined, "task-lane-head");
+    head.append(node("strong", lane.label + (lane.queued.length ? " · " + lane.queued.length + " queued" : "")));
+    const acts = node("div", undefined, "actions");
+    if (lane.queued.length) acts.append(taskBtn("Clear queue", "Remove every queued " + lane.label + " task (the running one continues)", () => { if (confirm("Remove all queued " + lane.label + " tasks?")) return taskAction({kind: lane.kind, action: "clear"}); }));
+    if (lane.running) acts.append(taskBtn("Stop all", "Cancel the running task and clear this queue", () => { if (confirm("Stop the running " + lane.label + " task and clear its queue?")) return taskAction({kind: lane.kind, action: "stop"}); }, "danger"));
+    head.append(acts); box.append(head);
+    if (lane.running) {
+      const r = lane.running, run = node("div", undefined, "task-run");
+      run.append(node("span", r.name, "task-name"));
+      run.append(node("span", [r.detail, r.stage, r.percent + "%", r.eta ? "ETA ~" + r.eta : ""].filter(Boolean).join(" · "), "meta"));
+      const bar = node("div", undefined, "task-bar"), fill = node("span", undefined, "w" + Math.max(0, Math.min(100, Math.round((r.percent || 0) / 5) * 5)));
+      bar.append(fill); run.append(bar); box.append(run);
+    } else if (!lane.queued.length) {
+      const l = lane.last;
+      box.append(node("p", l ? "Idle · last " + l.status + ": " + l.name + (l.error ? " — " + l.error : "") : "Idle", "task-idle"));
+    }
+    if (lane.queued.length) {
+      const ul = node("ul", undefined, "task-q");
+      lane.queued.forEach((q, i) => {
+        const li = node("li");
+        li.append(node("span", String(i + 1), "task-pos"));
+        const nm = node("span", q.name + (q.detail ? " · " + q.detail : ""), "task-qname"); nm.title = q.name;
+        li.append(nm);
+        if (i > 0) li.append(taskBtn("Top", "Run next", () => taskAction({kind: lane.kind, action: "move", id: q.id, where: "top"})), taskBtn("Up", "Move up", () => taskAction({kind: lane.kind, action: "move", id: q.id, where: "up"})));
+        if (i < lane.queued.length - 1) li.append(taskBtn("Down", "Move down", () => taskAction({kind: lane.kind, action: "move", id: q.id, where: "down"})));
+        li.append(taskBtn("Remove", "Remove from queue", () => taskAction({kind: lane.kind, action: "remove", id: q.id}), "danger"));
+        ul.append(li);
+      });
+      box.append(ul);
+    }
+    frag.append(box);
+  }
+  list.replaceChildren(frag);
+}
+async function refreshTasks() {
+  clearTimeout(tasksTimer);
+  if (!token || activeTab !== "tasks") return;
+  try { renderTasks(await api("/api/tasks")); } catch (e) { notice(e.message); }
+  tasksTimer = setTimeout(refreshTasks, 3000);
+}
 let healthTimer = null;
 async function loadHealth() {
   clearTimeout(healthTimer);
@@ -183,6 +236,8 @@ function switchTab(tab) {
   if ($("tab-files")) $("tab-files").classList.toggle("active", tab === "files");
   $("tab-pikpak").classList.toggle("active", tab === "pikpak");
   if ($("tab-history")) $("tab-history").classList.toggle("active", tab === "history");
+  if ($("tab-tasks") && $("tab-tasks").classList) $("tab-tasks").classList.toggle("active", tab === "tasks");
+  if ($("tasks-view")) $("tasks-view").hidden = tab !== "tasks";
   if ($("tab-admin")) $("tab-admin").classList.toggle("active", tab === "admin");
   $("workspace").hidden = tab !== "downloads";
   $("library-view").hidden = tab !== "library";
@@ -195,6 +250,7 @@ function switchTab(tab) {
   if (tab === "files" && token) loadFiles(fmPath);
   if (tab === "pikpak" && token) { refreshPikPakStatus(); loadPikPakFolder(ppPath[ppPath.length - 1].id, "", false); }
   if (tab === "history" && token) refreshHistory();
+  if (tab === "tasks" && token) refreshTasks();
   if (tab === "admin" && token) { switchAdminSection(activeAdminSec); refreshAdmin(); }
 }
 function render(data) {
@@ -1386,6 +1442,7 @@ async function refreshSystem() {
   if (!token) return;
   try {
     const s = await api("/api/system");
+    if ($("tasks-badge")) { const n = (s.active_tasks || []).reduce((a, t) => a + 1 + Number(t.queued || 0), 0); $("tasks-badge").textContent = String(n); $("tasks-badge").hidden = !n; }
     $("g-cpu-val").textContent = Number(s.cpu_pct || 0).toFixed(0) + "% (" + Number(s.load1 || 0).toFixed(1) + ")";
     setGaugeBar($("g-cpu-fill"), s.cpu_pct);
     const usedGb = (Number(s.mem_used || 0) / 1073741824).toFixed(1);
@@ -1507,6 +1564,8 @@ $("tab-library").onclick=()=>switchTab("library");
 if ($("tab-files")) $("tab-files").onclick=()=>switchTab("files");
 $("tab-pikpak").onclick=()=>switchTab("pikpak");
 if ($("tab-history")) $("tab-history").onclick=()=>switchTab("history");
+if ($("tab-tasks")) $("tab-tasks").onclick=()=>switchTab("tasks");
+if ($("tasks-refresh")) $("tasks-refresh").onclick=()=>refreshTasks();
 if ($("tab-admin")) $("tab-admin").onclick=()=>switchTab("admin");
 function closeFmPlayer() {
   const box = $("fm-player"), vid = $("fm-video");
