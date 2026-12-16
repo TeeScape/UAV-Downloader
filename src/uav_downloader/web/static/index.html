@@ -32,7 +32,7 @@
 <div id="global-jobs" class="global-jobs" hidden aria-live="polite"></div>
 <div id="workspace">
 <section class="add-card"><div class="section-head head-tight"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m0 0-5-5m5 5 5-5M5 19h14"/></svg><span>Add Downloads</span></h2><span class="meta">Paste 1–100 video URLs (one per line)</span></div>
-<textarea id="urls" rows="3" placeholder="https://jable.tv/videos/…"></textarea>
+<textarea id="urls" rows="3" placeholder="https://jable.tv/videos/… or https://rapidgator.net/file/…"></textarea>
 <div class="add-bar">
 <div class="add-opts">
 <select id="resolution" title="Video quality"><option value="highest">Quality: Highest</option><option value="1080">Quality: 1080p</option><option value="720">Quality: 720p</option><option value="480">Quality: 480p</option><option value="360">Quality: 360p</option><option value="lowest">Quality: Lowest</option></select>
@@ -290,6 +290,15 @@
 </div>
 <label class="toggle toggle-step"><input id="ad-missav-skip" type="checkbox"><span>MissAV Skip Dead Segments (merge playable parts when Alibaba OSS returns 403)</span></label>
 <div class="actions mt-12"><button id="ad-runtime-save" class="primary" type="button">Save Network &amp; Rules</button></div>
+<div class="health-card rg-card">
+<div class="health-head"><div><strong>Rapidgator Premium</strong> <span id="rg-status" class="meta">Not configured</span></div></div>
+<p class="meta settings-sub">Paste <code>rapidgator.net/file/…</code> links into Add Downloads. Files are saved to <code>Rapidgator/</code>. Premium only — stored with chmod 600, never shown again.</p>
+<div class="admin-form-grid">
+<label><span>Login (email)</span><input id="rg-login" type="text" autocomplete="off" spellcheck="false" placeholder="you@example.com"></label>
+<label><span>Password</span><input id="rg-password" type="password" autocomplete="new-password" placeholder="leave blank to keep"></label>
+</div>
+<div class="actions mt-12"><button id="rg-save" class="primary" type="button">Save &amp; Verify</button><button id="rg-clear" type="button">Remove account</button></div>
+</div>
 </section>
 </div>
 </div>

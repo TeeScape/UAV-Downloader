@@ -89,8 +89,38 @@ async function loadHealth() {
 if ($("health-run")) $("health-run").onclick = async () => {
   try { notice(""); renderHealth(await api("/api/health/subtitles/run", {})); healthTimer = setTimeout(loadHealth, 3000); } catch (e) { notice(e.message); }
 };
+function fmtGB(b) { const n = Number(b); return Number.isFinite(n) && n > 0 ? (n / 1073741824).toFixed(1) + " GB" : "?"; }
+function renderRapidgator(st) {
+  const el = $("rg-status"); if (!el) return;
+  let txt = "Not configured", bad = false;
+  if (st.configured) {
+    if (st.is_premium) txt = "Premium · " + st.login_masked + " · traffic left " + fmtGB(st.traffic_left) + (st.premium_end ? " · until " + fmtTime(st.premium_end) : "");
+    else { txt = st.login_masked + " · " + (st.last_error || "not verified"); bad = !!st.last_error; }
+  }
+  el.textContent = txt; el.className = "meta" + (bad ? " health-bad" : "");
+  if ($("rg-login") && st.login_masked && !$("rg-login").value) $("rg-login").placeholder = st.login_masked + " (saved)";
+}
+async function loadRapidgator() { if (!token || !$("rg-status")) return; try { renderRapidgator(await api("/api/rapidgator")); } catch (_) {} }
+if ($("rg-save")) $("rg-save").onclick = async () => {
+  const login = ($("rg-login").value || "").trim(), password = $("rg-password").value || "";
+  if (!login) { notice("Enter your Rapidgator login"); return; }
+  $("rg-save").disabled = true;
+  try {
+    notice("");
+    const body = {login}; if (password) body.password = password;
+    const st = await api("/api/rapidgator", body);
+    $("rg-password").value = "";
+    renderRapidgator(st);
+    if (st.error) notice(st.error); else notice("Rapidgator Premium verified", true);
+  } catch (e) { notice(e.message); }
+  finally { $("rg-save").disabled = false; }
+};
+if ($("rg-clear")) $("rg-clear").onclick = async () => {
+  if (!confirm("Remove the saved Rapidgator account from this server?")) return;
+  try { renderRapidgator(await api("/api/rapidgator", {clear: true})); $("rg-login").value = ""; $("rg-login").placeholder = "you@example.com"; notice("Rapidgator account removed", true); } catch (e) { notice(e.message); }
+};
 async function refreshAdmin() {
-  loadHealth();
+  loadHealth(); loadRapidgator();
   if (!token) return;
   try {
     const reqs = [api("/api/admin/info"), api("/api/notify/config"), api("/api/system")];

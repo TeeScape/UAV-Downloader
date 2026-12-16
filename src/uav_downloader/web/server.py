@@ -41,6 +41,7 @@ from . import pikpak as pikpak_mod
 from . import task_store as task_store_mod
 from . import watch as watch_mod
 from . import healthcheck as health_mod
+from . import rapidgator as rapidgator_mod
 from .ui import HTML, CSS, JS, FAVICON_SVG
 
 MAX_BODY = 256 * 1024
@@ -124,6 +125,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         history=history_log,
         heavy_lock=heavy_lock,
     )
+    rg_store = rapidgator_mod.configure(state_dir)
     health = health_mod.SubtitleHealthCheck(
         state_dir, notifier=notifier, history=history_log,
         is_busy=lambda: subtitle_runner.snapshot().get('status') == 'running' or heavy_lock.locked(),
@@ -357,6 +359,9 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
             elif self.path == '/api/library':
                 if self._auth():
                     self._send(200, _library_payload())
+            elif self.path == '/api/rapidgator':
+                if self._auth():
+                    self._send(200, rg_store.status())
             elif self.path == '/api/health/subtitles':
                 if self._auth():
                     self._send(200, health.status())
@@ -929,6 +934,12 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         raise ValueError('Expected an empty object')
                     removed = history_log.clear()
                     self._send(200, {'cleared': removed, 'entries': [], 'total': 0})
+                    return
+                elif self.path == '/api/rapidgator':
+                    try:
+                        self._send(200, rg_store.update(data))
+                    except rapidgator_mod.RapidgatorError as exc:
+                        self._send(200, {**rg_store.status(), 'error': str(exc)})
                     return
                 elif self.path == '/api/health/subtitles/run':
                     if data:

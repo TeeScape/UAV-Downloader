@@ -140,6 +140,8 @@ def validate_job(raw):
     url = raw.get('url')
     if not isinstance(url, str) or not 1 <= len(url) <= 2048 or any(ord(c) < 33 for c in url):
         raise ValueError('Invalid URL')
+    from . import rapidgator as _rg
+    is_rapidgator = _rg.file_id_from_url(url) is not None
     try:
         parsed = urlsplit(url)
         canonical = (not any(piece in {'.', '..'} for piece in parsed.path.split('/'))
@@ -164,7 +166,7 @@ def validate_job(raw):
             'huangguoai.com', 'www.huangguoai.com')
     except (ValueError, TypeError):
         allowed = host_allowed = False
-    if not allowed or not host_allowed:
+    if not is_rapidgator and (not allowed or not host_allowed):
         raise ValueError('Only supported HTTPS video URLs are accepted')
     resolution = raw.get('resolution', 'highest')
     workers = raw.get('max_workers', 4)
@@ -206,6 +208,19 @@ def validate_job(raw):
 
 def run_download(job, root, cancel, progress):
     """Use the existing adapters, TLS sharing, cancellation and I/O safeguards."""
+    from . import rapidgator as _rg
+    if _rg.file_id_from_url(job['url']):
+        ok = _rg.run_download(job, root, cancel, progress)
+        out = job.get('_rg_output')
+        if (ok and out and job.get('subtitle_mode', 'none') != 'none'
+                and Path(out).suffix.lower() in _rg.VIDEO_EXTS):
+            from uav_downloader.subtitles import engine as subtitle_engine
+            progress(0, 100, 0, 'subtitle')
+            subtitle_engine.generate_subtitles(
+                out, mode=job['subtitle_mode'],
+                progress_callback=lambda _stage, pct: progress(0 if pct is None else pct, 100, 0, 'subtitle'),
+                cancel_check=cancel.is_set)
+        return ok
     from uav_downloader.sites import base
     base.speed_limiter.set_limit(job['speed_limit_mib'])
     finished = threading.Event()
