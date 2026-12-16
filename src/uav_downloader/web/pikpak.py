@@ -185,6 +185,7 @@ class PikPakPullRunner:
         export_folder: str = '',
         delete_source: bool = False,
         delete_after_export: bool = False,
+        direct_gdrive: bool = False,
     ) -> dict[str, Any]:
         from .converter import CONVERT_PRESETS
         from .enhance import ENHANCE_PRESETS
@@ -225,7 +226,13 @@ class PikPakPullRunner:
             'export_folder': str(export_folder or '').strip(),
             'delete_source': bool(delete_source),
             'delete_after_export': bool(delete_after_export),
+            'direct_gdrive': bool(direct_gdrive),
         }
+        if item['direct_gdrive']:
+            # Streams PikPak -> Drive; nothing touches local disk, so the
+            # local pipeline steps cannot apply.
+            item.update(subtitle_mode='none', convert_preset='none', enhance_preset='none',
+                        export_dest='gdrive', delete_source=False, delete_after_export=False)
 
         with self._lock:
             if self._state.get('status') == 'running':
@@ -280,7 +287,68 @@ class PikPakPullRunner:
                 else:
                     current = None
 
+    def _direct_to_gdrive(self, item: dict[str, Any]) -> None:
+        from .converter import _PCT_RE, default_cloud_folder, gdrive_remote, rclone_bin
+        try:
+            raw = run_cli('download', item['id'], '--url-only')
+            url = next((ln.strip() for ln in reversed(raw.splitlines()) if ln.strip().startswith('https://')), '')
+            if not url:
+                raise ValueError('PikPak did not return a download link')
+            parts = [sanitize_segment(p) for p in str(item.get('export_folder') or default_cloud_folder('gdrive')).split('/') if p.strip()]
+            dest = f"{gdrive_remote()}:{'/'.join([*parts, item['name']])}"
+            proc = subprocess.Popen(
+                [rclone_bin(), 'copyurl', url, dest,
+                 '--stats', '1s', '--stats-one-line', '--stats-log-level', 'NOTICE', '--log-level', 'NOTICE'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                text=True, errors='replace')
+            with self._lock:
+                self._active_proc = proc
+                self._state['phase'] = 'direct_gdrive'
+            tail: list[str] = []
+            assert proc.stderr is not None
+            for line in proc.stderr:
+                text = line.strip()
+                if not text:
+                    continue
+                tail.append(text.replace(url, '<link>'))
+                del tail[:-12]
+                hits = _PCT_RE.findall(text)
+                if hits:
+                    pct = min(99, int(hits[-1]))
+                    with self._lock:
+                        self._state['percent'] = pct
+                        self._state['downloaded'] = int(item['size'] * pct / 100)
+            proc.wait()
+            with self._lock:
+                self._active_proc = None
+            if self._cancelled.is_set():
+                raise ValueError('Cancelled by user')
+            if proc.returncode != 0:
+                raise ValueError('PikPak → Drive failed: ' + (tail[-1][:220] if tail else f'exit code {proc.returncode}'))
+            with self._lock:
+                self._state.update(status='completed', percent=100, downloaded=item['size'],
+                                   path=dest, finished_at=int(time.time()))
+            if self._history:
+                self._history.record('pikpak', 'completed', item['name'], detail='PikPak → ' + dest, size=item['size'])
+            if self._notifier:
+                self._notifier.notify('completed', 'PikPak → Google Drive done', dest)
+        except Exception as exc:
+            cancelled = self._cancelled.is_set()
+            with self._lock:
+                self._active_proc = None
+                self._state.update(status='cancelled' if cancelled else 'failed',
+                                   error='Cancelled by user' if cancelled else (str(exc)[:300] or 'PikPak → Drive failed'),
+                                   finished_at=int(time.time()))
+            if self._notifier and not cancelled:
+                self._notifier.notify('failed', 'PikPak → Google Drive failed', f"{item['name']}: {exc}")
+            if self._history:
+                self._history.record('pikpak', 'cancelled' if cancelled else 'failed', item['name'],
+                                     detail='Cancelled by user' if cancelled else str(exc)[:200])
+
     def _download_one(self, item: dict[str, Any]) -> None:
+        if item.get('direct_gdrive'):
+            self._direct_to_gdrive(item)
+            return
         dest_dir = (self.root / item['folder']).resolve() if item['folder'] else self.root
         if not dest_dir.is_relative_to(self.root):
             raise ValueError('Destination folder escapes download root')

@@ -1748,14 +1748,14 @@ function renderPikPakBanner() {
   const b = $("pp-banner"), t = ppTask || {status:"idle"};
   if (t.status === "running") {
     const qNote = t.queued ? " (+" + t.queued + " queued)" : "";
-    renderTaskBanner(b, "Pulling from PikPak: " + t.name + " — " + (t.percent || 0) + "% (" + fmtBytes(t.downloaded) + " / " + fmtBytes(t.size) + ")" + qNote, false, "pikpak");
+    renderTaskBanner(b, (t.phase === "direct_gdrive" ? "PikPak → Google Drive: " : "Pulling from PikPak: ") + t.name + " — " + (t.percent || 0) + "% (" + fmtBytes(t.downloaded) + " / " + fmtBytes(t.size) + ")" + qNote, false, "pikpak");
   } else if (t.status === "completed") {
     const steps = [];
     if (t.convert_preset && t.convert_preset !== "none") steps.push("convert:" + t.convert_preset);
     if (t.enhance_preset && t.enhance_preset !== "none") steps.push("enhance:" + t.enhance_preset);
     if (t.subtitle_mode && t.subtitle_mode !== "none") steps.push("sub:" + t.subtitle_mode);
     if (t.export_dest && t.export_dest !== "none") steps.push("export:" + t.export_dest);
-    renderTaskBanner(b, "Pulled from PikPak: " + (t.path || t.name) + (steps.length ? " · queued [" + steps.join(" → ") + "]" : ""), false, "");
+    renderTaskBanner(b, (t.phase === "direct_gdrive" ? "Sent to Google Drive: " : "Pulled from PikPak: ") + (t.path || t.name) + (steps.length ? " · queued [" + steps.join(" → ") + "]" : ""), false, "");
   } else if (t.status === "failed" || t.status === "cancelled") {
     renderTaskBanner(b, "PikPak pull " + t.status + " (" + (t.name || "") + "): " + (t.error || "Unknown error"), true, "");
   } else {
@@ -1828,7 +1828,10 @@ function renderPikPak() {
           refreshPikPakStatus();
         } catch (e) { notice(e.message); }
       };
-      right.append(pullBtn);
+      const driveBtn = node("button", "→ Drive"); driveBtn.type = "button";
+      driveBtn.title = "Stream straight from PikPak to Google Drive (no space used on the server)";
+      driveBtn.onclick = () => pikpakDirectDrive([item.id]);
+      right.append(driveBtn, pullBtn);
     }
     row.append(left, right);
     frag.append(row);
@@ -2217,6 +2220,19 @@ if ($("lib-b-del")) $("lib-b-del").onclick = () => {
 };
 if ($("pp-b-all")) $("pp-b-all").onclick = () => { for (const it of ppItems) { if (it.kind !== "folder") ppSelected.add(it.id); } renderPikPak(); };
 if ($("pp-b-clear")) $("pp-b-clear").onclick = () => { ppSelected.clear(); renderPikPak(); };
+async function pikpakDirectDrive(ids) {
+  let ok = 0; const fails = [];
+  for (const id of ids) {
+    try {
+      const res = await api("/api/pikpak/pull", {id, direct_gdrive: true, export_folder: $("pp-export-folder").value.trim()});
+      ppTask = res.task || ppTask; ok++;
+    } catch (e) { fails.push(friendlyError(e.message)); }
+  }
+  if (fails.length) notice("PikPak → Drive: " + ok + " queued · " + fails.length + " failed — " + fails[0]);
+  else notice("PikPak → Drive: " + ok + " queued (streams directly, no server disk used)", true);
+  renderPikPakBanner(); refreshPikPakStatus();
+}
+if ($("pp-b-drive")) $("pp-b-drive").onclick = async () => { const ids = Array.from(ppSelected); if (!ids.length) return; await pikpakDirectDrive(ids); ppSelected.clear(); renderPikPak(); };
 if ($("pp-b-pull")) $("pp-b-pull").onclick = async () => {
   for (const id of Array.from(ppSelected)) {
     try {

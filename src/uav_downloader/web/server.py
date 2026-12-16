@@ -1093,7 +1093,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         'id', 'folder', 'subtitle_mode',
                         'convert_preset', 'enhance_preset',
                         'export_dest', 'export_folder', 'delete_source',
-                        'delete_after_export',
+                        'delete_after_export', 'direct_gdrive',
                     }
                     if not set(data) <= allowed_keys or 'id' not in data:
                         raise ValueError('Expected id and optional pull pipeline settings')
@@ -1107,6 +1107,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         export_folder=str(data.get('export_folder') or ''),
                         delete_source=bool(data.get('delete_source', False)),
                         delete_after_export=bool(data.get('delete_after_export', False)),
+                        direct_gdrive=data.get('direct_gdrive') is True,
                     )
                     self._send(202, {'task': task})
                     return
