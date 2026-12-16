@@ -81,7 +81,11 @@
 - **Self-test** (`web/healthcheck.py`): + Google Drive (`rclone about`, fails at ≥95% full), PikPak login, Rapidgator premium login, Lada weights, State backup age.
 - **Disk forecast** (`web/disk_forecast.py`, `state/disk_history.json`): 30-min samples, 24 h least-squares growth → webhook "Disk filling up fast" when full < `UAV_DISK_FORECAST_HOURS` (24); also runs threshold alert without a browser open. `/api/system` + `disk_growth_per_day`, `disk_full_in_hours`. `UAV_DISK_FORECAST=0` disables.
 - **State backup** (`web/state_backup.py`): daily allowlisted tar.gz (no auth/API keys/webhook tokens; proxy fields blanked) → `gdrive:uav-state-backup/`, prune > 14 d. Admin card + `GET /api/backup/state`, `POST /api/backup/state/run`. `UAV_STATE_BACKUP=0` disables.
+- **Tasks tab** (`web/tasks.py` `TaskBoard`): one view over subtitle/convert/enhance/export/PikPak queues; Top/Up/Down/Remove by object id, Clear queue, Stop all. `GET /api/tasks`, `POST /api/tasks/action`. No pause yet. Deployed 23:41 (`a9a202e`).
 - **Library grid**: `code` (`video_code()`), cover next to video (copies fall back to original), `GET /api/cover/<12h key>/<hmac id>` for `<img>`; List/Grid toggle (localStorage), compact code search (`atid188`).
+
+## Open issue (2026-12-16 23:40)
+- Prod disk `/` 94% used (273/290 GB, 18 GB free); `downloads/` = 136 GB, of which `Actress ranking DEC 2026/` = 104 GB. Download queue `halted: true` with 5 MissAV jobs pending. Nothing deleted — user decides what to move to Drive/delete, then press "Disk checked — resume queue".
 
 ## Backlog (planned 2026-12-16)
 - **Phase 1 — Ops:** extend Self-test to rclone/Drive token, PikPak login, Rapidgator token, Lada weights, ffmpeg · disk-growth forecast alert · daily `state/` backup to Drive (skip/encrypt secret files).
