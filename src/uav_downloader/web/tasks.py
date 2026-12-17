@@ -52,6 +52,7 @@ class TaskBoard:
             if r is None:
                 continue
             with r._lock:
+                paused = bool(getattr(r, '_paused', False))
                 state = dict(r._state)
                 queued = [{'id': format(id(it), 'x'), **describe(kind, it)} for it in r._queue]
             running = None
@@ -67,7 +68,8 @@ class TaskBoard:
             if state.get('status') in ('completed', 'failed', 'cancelled'):
                 last = {'status': state['status'], 'name': str(state.get('path') or state.get('name') or ''),
                         'error': str(state.get('error') or '')[:200]}
-            lanes.append({'kind': kind, 'label': LABELS[kind], 'running': running, 'queued': queued, 'last': last})
+            lanes.append({'kind': kind, 'label': LABELS[kind], 'running': running, 'queued': queued, 'last': last,
+                          'paused': paused, 'can_pause': callable(getattr(r, 'pause', None))})
         return {'lanes': lanes, 'total_running': sum(1 for l in lanes if l['running']),
                 'total_queued': sum(len(l['queued']) for l in lanes)}
 
@@ -107,6 +109,21 @@ class TaskBoard:
         with r._lock:
             r._queue.clear()
             self._persist(r)
+        return self.snapshot()
+
+    def pause(self, kind: str) -> dict:
+        """Let the running task finish, but start nothing new until resumed."""
+        r = self._runner(kind)
+        if not callable(getattr(r, 'pause', None)):
+            raise ValueError('This queue cannot be paused')
+        r.pause()
+        return self.snapshot()
+
+    def resume(self, kind: str) -> dict:
+        r = self._runner(kind)
+        if not callable(getattr(r, 'resume', None)):
+            raise ValueError('This queue cannot be paused')
+        r.resume()
         return self.snapshot()
 
     def stop(self, kind: str) -> dict:

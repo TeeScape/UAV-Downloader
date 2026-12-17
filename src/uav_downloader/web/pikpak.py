@@ -17,6 +17,7 @@ import time
 from typing import Any
 
 from .library import VIDEO_EXTENSIONS, sanitize_segment
+from .runner_pause import PausableRunner
 
 ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 TOKEN_RE = re.compile(r'^[A-Za-z0-9_.=-]{1,512}$')
@@ -127,7 +128,7 @@ def _bytes_on_disk(path: Path) -> int:
     return best
 
 
-class PikPakPullRunner:
+class PikPakPullRunner(PausableRunner):
     """Queued background PikPak -> VPS downloader with optional convert/upscale/sub/export."""
 
     def __init__(
@@ -235,39 +236,43 @@ class PikPakPullRunner:
                         export_dest='gdrive', delete_source=False, delete_after_export=False)
 
         with self._lock:
-            if self._state.get('status') == 'running':
+            if self._state.get('status') == 'running' or self._paused or self._worker_busy_locked():
                 self._queue.append(item)
                 return self.snapshot()
-            self._cancelled.clear()
-            self._state = {
-                'status': 'running',
-                'id': item['id'],
-                'name': item['name'],
-                'size': item['size'],
-                'downloaded': 0,
-                'percent': 0,
-                'subtitle_mode': item['subtitle_mode'],
-                'convert_preset': item['convert_preset'],
-                'enhance_preset': item['enhance_preset'],
-                'export_dest': item['export_dest'],
-                'started_at': int(time.time()),
-                'error': '',
-            }
-            self._thread = threading.Thread(
-                target=self._worker,
-                args=(item,),
-                daemon=True,
-                name='uav-web-pikpak',
-            )
-            self._thread.start()
+            self._start_locked(item)
             return self.snapshot()
+
+    def _start_locked(self, item: dict[str, Any]) -> None:
+        self._cancelled.clear()
+        self._state = {
+            'status': 'running',
+            'id': item['id'],
+            'name': item['name'],
+            'size': item['size'],
+            'downloaded': 0,
+            'percent': 0,
+            'subtitle_mode': item['subtitle_mode'],
+            'convert_preset': item.get('convert_preset', 'none'),
+            'enhance_preset': item.get('enhance_preset', 'none'),
+            'export_dest': item.get('export_dest', 'none'),
+            'started_at': int(time.time()),
+            'error': '',
+        }
+        self._thread = threading.Thread(
+            target=self._worker,
+            args=(item,),
+            daemon=True,
+            name='uav-web-pikpak',
+        )
+        self._worker_thread = self._thread
+        self._thread.start()
 
     def _worker(self, first_item: dict[str, Any]) -> None:
         current: dict[str, Any] | None = first_item
         while current is not None:
             self._download_one(current)
             with self._lock:
-                if self._queue:
+                if self._queue and not self._paused:
                     nxt = self._queue.pop(0)
                     self._state = {
                         'status': 'running',
@@ -286,6 +291,7 @@ class PikPakPullRunner:
                     current = nxt
                 else:
                     current = None
+                    self._worker_thread = None  # decided to exit, under the lock
 
     def _direct_to_gdrive(self, item: dict[str, Any]) -> None:
         from .converter import _PCT_RE, default_cloud_folder, gdrive_remote, rclone_bin

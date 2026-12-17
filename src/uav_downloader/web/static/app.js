@@ -102,8 +102,13 @@ function renderTasks(d) {
   for (const lane of d.lanes || []) {
     const box = node("article", undefined, "task-lane");
     const head = node("div", undefined, "task-lane-head");
-    head.append(node("strong", lane.label + (lane.queued.length ? " · " + lane.queued.length + " queued" : "")));
+    const title = node("strong", lane.label + (lane.queued.length ? " · " + lane.queued.length + " queued" : ""));
+    if (lane.paused) title.append(node("span", "Paused", "task-paused"));
+    head.append(title);
     const acts = node("div", undefined, "actions");
+    if (lane.can_pause) acts.append(lane.paused
+      ? taskBtn("Resume", "Start the next queued " + lane.label + " task", () => taskAction({kind: lane.kind, action: "resume"}), "primary")
+      : taskBtn("Pause", "Let the running task finish, then hold the queue", () => taskAction({kind: lane.kind, action: "pause"})));
     if (lane.queued.length) acts.append(taskBtn("Clear queue", "Remove every queued " + lane.label + " task (the running one continues)", () => { if (confirm("Remove all queued " + lane.label + " tasks?")) return taskAction({kind: lane.kind, action: "clear"}); }));
     if (lane.running) acts.append(taskBtn("Stop all", "Cancel the running task and clear this queue", () => { if (confirm("Stop the running " + lane.label + " task and clear its queue?")) return taskAction({kind: lane.kind, action: "stop"}); }, "danger"));
     head.append(acts); box.append(head);
@@ -115,7 +120,9 @@ function renderTasks(d) {
       bar.append(fill); run.append(bar); box.append(run);
     } else if (!lane.queued.length) {
       const l = lane.last;
-      box.append(node("p", l ? "Idle · last " + l.status + ": " + l.name + (l.error ? " — " + l.error : "") : "Idle", "task-idle"));
+      box.append(node("p", (lane.paused ? "Paused · " : "") + (l ? "Idle · last " + l.status + ": " + l.name + (l.error ? " — " + l.error : "") : "Idle"), "task-idle"));
+    } else if (lane.paused && !lane.running) {
+      box.append(node("p", "Paused — queued tasks wait until you press Resume", "task-idle"));
     }
     if (lane.queued.length) {
       const ul = node("ul", undefined, "task-q");

@@ -18,6 +18,7 @@ import time
 from typing import Any, Callable
 
 from .library import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, resolve_safe_path, sanitize_segment
+from .runner_pause import PausableRunner
 
 _OUT_TIME_US_RE = re.compile(r'^out_time_us=(\d+)$')
 _PCT_RE = re.compile(r'(\d{1,3})%')
@@ -618,7 +619,7 @@ def _upload_file_to_gdrive(
         raise ValueError(f'Google Drive upload failed: {reason}')
 
 
-class CloudExportRunner:
+class CloudExportRunner(PausableRunner):
     """Single-worker queued background uploader to PikPak and/or Google Drive."""
 
     def __init__(self, root: Path, *, notifier=None, history=None):
@@ -683,34 +684,38 @@ class CloudExportRunner:
             'delete_after_export': bool(delete_after_export),
         }
         with self._lock:
-            if self._state.get('status') == 'running':
+            if self._state.get('status') == 'running' or self._paused or self._worker_busy_locked():
                 self._queue.append(item)
                 return self.snapshot()
-            self._cancelled.clear()
-            self._state = {
-                'status': 'running',
-                'path': rel_norm,
-                'dest': dest,
-                'stage': 'queued',
-                'percent': 0,
-                'started_at': int(time.time()),
-                'error': '',
-            }
-            self._thread = threading.Thread(
-                target=self._worker,
-                args=(item,),
-                daemon=True,
-                name='uav-web-export',
-            )
-            self._thread.start()
+            self._start_locked(item)
             return self.snapshot()
+
+    def _start_locked(self, item: dict[str, Any]) -> None:
+        self._cancelled.clear()
+        self._state = {
+            'status': 'running',
+            'path': item['rel_path'],
+            'dest': item['dest'],
+            'stage': 'queued',
+            'percent': 0,
+            'started_at': int(time.time()),
+            'error': '',
+        }
+        self._thread = threading.Thread(
+            target=self._worker,
+            args=(item,),
+            daemon=True,
+            name='uav-web-export',
+        )
+        self._worker_thread = self._thread
+        self._thread.start()
 
     def _worker(self, first_item: dict[str, Any]) -> None:
         current: dict[str, Any] | None = first_item
         while current is not None:
             self._run_one(current)
             with self._lock:
-                if self._queue:
+                if self._queue and not self._paused:
                     nxt = self._queue.pop(0)
                     self._state = {
                         'status': 'running',
@@ -724,6 +729,7 @@ class CloudExportRunner:
                     current = nxt
                 else:
                     current = None
+                    self._worker_thread = None  # decided to exit, under the lock
 
     def _set_stage(self, stage: str, percent: int | None = None) -> None:
         with self._lock:
@@ -827,7 +833,7 @@ class CloudExportRunner:
                 )
 
 
-class ConvertRunner:
+class ConvertRunner(PausableRunner):
     """Single-worker queued FFmpeg converter (MKV/AVI/WMV -> MP4) with pipeline chaining."""
 
     def __init__(self, root: Path, *, enhance_runner=None, subtitle_runner=None, export_runner: CloudExportRunner | None = None, notifier=None, history=None, heavy_lock: threading.Lock | None = None):
@@ -930,34 +936,38 @@ class ConvertRunner:
             'end_time': trim_end,
         }
         with self._lock:
-            if self._state.get('status') == 'running':
+            if self._state.get('status') == 'running' or self._paused or self._worker_busy_locked():
                 self._queue.append(item)
                 return self.snapshot()
-            self._cancelled.clear()
-            self._state = {
-                'status': 'running',
-                'path': rel_norm,
-                'preset': preset,
-                'stage': 'probing',
-                'percent': 0,
-                'started_at': int(time.time()),
-                'error': '',
-            }
-            self._thread = threading.Thread(
-                target=self._worker,
-                args=(item,),
-                daemon=True,
-                name='uav-web-convert',
-            )
-            self._thread.start()
+            self._start_locked(item)
             return self.snapshot()
+
+    def _start_locked(self, item: dict[str, Any]) -> None:
+        self._cancelled.clear()
+        self._state = {
+            'status': 'running',
+            'path': item['rel_path'],
+            'preset': item['preset'],
+            'stage': 'probing',
+            'percent': 0,
+            'started_at': int(time.time()),
+            'error': '',
+        }
+        self._thread = threading.Thread(
+            target=self._worker,
+            args=(item,),
+            daemon=True,
+            name='uav-web-convert',
+        )
+        self._worker_thread = self._thread
+        self._thread.start()
 
     def _worker(self, first_item: dict[str, Any]) -> None:
         current: dict[str, Any] | None = first_item
         while current is not None:
             self._run_one(current)
             with self._lock:
-                if self._queue:
+                if self._queue and not self._paused:
                     nxt = self._queue.pop(0)
                     self._state = {
                         'status': 'running',
@@ -971,6 +981,7 @@ class ConvertRunner:
                     current = nxt
                 else:
                     current = None
+                    self._worker_thread = None  # decided to exit, under the lock
 
     def _run_one(self, item: dict[str, Any]) -> None:
         video: Path = item['video']

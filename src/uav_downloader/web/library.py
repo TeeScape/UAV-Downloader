@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import threading
 import time
+from .runner_pause import PausableRunner
 
 VIDEO_EXTENSIONS = frozenset({
     '.mp4', '.mkv', '.avi', '.mov', '.webm', '.ts',
@@ -761,7 +762,7 @@ class TranslationLlmStore:
         )
 
 
-class LibrarySubtitleRunner:
+class LibrarySubtitleRunner(PausableRunner):
     """Single-worker queued background AI subtitle generator for VPS videos."""
 
     def __init__(self, root: Path, *, notifier=None, history=None, task_store=None, translator_store=None):
@@ -826,9 +827,10 @@ class LibrarySubtitleRunner:
         rel_norm = video.relative_to(self.root).as_posix()
 
         with self._lock:
-            if self._state.get('status') == 'running':
+            if self._state.get('status') == 'running' or self._paused or self._worker_busy_locked():
                 if (
-                    self._state.get('path') == rel_norm
+                    self._state.get('status') == 'running'
+                    and self._state.get('path') == rel_norm
                     and self._state.get('mode') == mode
                     and self._state.get('asr_engine', 'auto') == engine_choice
                     and self._state.get('translator', 'auto') == tx_choice
@@ -840,27 +842,32 @@ class LibrarySubtitleRunner:
                 self._queue.append((video, rel_norm, mode, engine_choice, tx_choice))
                 self._persist_locked()
                 return self.snapshot()
-            self._cancel.clear()
-            self._state = {
-                'status': 'running',
-                'path': rel_norm,
-                'mode': mode,
-                'asr_engine': engine_choice,
-                'translator': tx_choice,
-                'stage': 'queued',
-                'percent': 0,
-                'started_at': int(time.time()),
-                'error': '',
-            }
-            self._persist_locked()
-            self._thread = threading.Thread(
-                target=self._worker,
-                args=(video, rel_norm, mode, engine_choice, tx_choice),
-                daemon=True,
-                name='uav-web-subtitle',
-            )
-            self._thread.start()
+            self._start_locked((video, rel_norm, mode, engine_choice, tx_choice))
             return self.snapshot()
+
+    def _start_locked(self, item: tuple) -> None:
+        video, rel_norm, mode, engine_choice, tx_choice = item
+        self._cancel.clear()
+        self._state = {
+            'status': 'running',
+            'path': rel_norm,
+            'mode': mode,
+            'asr_engine': engine_choice,
+            'translator': tx_choice,
+            'stage': 'queued',
+            'percent': 0,
+            'started_at': int(time.time()),
+            'error': '',
+        }
+        self._persist_locked()
+        self._thread = threading.Thread(
+            target=self._worker,
+            args=(video, rel_norm, mode, engine_choice, tx_choice),
+            daemon=True,
+            name='uav-web-subtitle',
+        )
+        self._worker_thread = self._thread
+        self._thread.start()
 
     def _worker(self, first_video: Path, first_rel: str, first_mode: str, first_engine: str, first_tx: str) -> None:
         current: tuple[Path, str, str, str, str] | None = (first_video, first_rel, first_mode, first_engine, first_tx)
@@ -868,7 +875,7 @@ class LibrarySubtitleRunner:
             video, rel_norm, mode, engine_choice, tx_choice = current
             self._run_one(video, rel_norm, mode, engine_choice, tx_choice)
             with self._lock:
-                if self._queue:
+                if self._queue and not self._paused:
                     next_item = self._queue.pop(0)
                     self._state = {
                         'status': 'running',
@@ -884,6 +891,7 @@ class LibrarySubtitleRunner:
                     current = next_item
                 else:
                     current = None
+                    self._worker_thread = None  # decided to exit, under the lock
                 self._persist_locked()
 
     def _run_one(self, video: Path, rel_norm: str, mode: str, asr_engine: str = 'auto', translator: str = 'auto') -> None:

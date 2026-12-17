@@ -71,3 +71,96 @@ def test_move_remove_clear_stop():
     assert r._queue == []
     b.stop('convert')
     assert r.cancelled
+
+
+# ---- pause / resume (real ConvertRunner, _run_one stubbed) ----
+import time  # noqa: E402
+
+from uav_downloader.web.converter import ConvertRunner  # noqa: E402
+
+
+def _wait(cond, timeout=3.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_pause_holds_queue_and_resume_starts_next(tmp_path, monkeypatch):
+    for n in 'abc':
+        (tmp_path / f'{n}.mkv').write_bytes(b'0')
+    r = ConvertRunner(tmp_path)
+    gate, ran = threading.Event(), []
+
+    def fake_run(item):
+        ran.append(item['rel_path'])
+        gate.wait(3)
+        with r._lock:
+            r._state.update(status='completed')
+    monkeypatch.setattr(r, '_run_one', fake_run)
+    monkeypatch.setattr('shutil.which', lambda name: '/usr/bin/' + name)
+    b = TaskBoard({'convert': r})
+
+    r.enqueue('a.mkv', 'mp4_h264')
+    assert _wait(lambda: ran == ['a.mkv'])
+    r.enqueue('b.mkv', 'mp4_h264')
+    lane = b.pause('convert')['lanes'][0]
+    assert lane['paused'] is True and lane['can_pause'] is True
+    gate.set()                                              # a finishes while paused
+    assert _wait(lambda: r.snapshot()['status'] == 'completed')
+    time.sleep(0.1)
+    assert ran == ['a.mkv'] and [q['rel_path'] for q in r._queue] == ['b.mkv']
+    r.enqueue('c.mkv', 'mp4_h264')                         # idle + paused: queued, not started
+    time.sleep(0.1)
+    assert ran == ['a.mkv'] and len(r._queue) == 2
+
+    lane = b.resume('convert')['lanes'][0]
+    assert lane['paused'] is False
+    assert _wait(lambda: ran == ['a.mkv', 'b.mkv', 'c.mkv'])
+    assert _wait(lambda: r.snapshot()['status'] == 'completed' and not r._queue)
+
+
+def test_pause_unsupported_runner():
+    b = TaskBoard({'convert': _Runner([])})
+    assert b.snapshot()['lanes'][0]['can_pause'] is False
+    with pytest.raises(ValueError):
+        b.pause('convert')
+    with pytest.raises(ValueError):
+        b.resume('convert')
+
+
+def test_no_second_worker_in_end_of_task_window(tmp_path, monkeypatch):
+    """Task marked completed but its worker has not re-taken the lock yet: a new enqueue or a
+    resume must queue the item for that worker, never start a second one."""
+    for n in 'abc':
+        (tmp_path / f'{n}.mkv').write_bytes(b'0')
+    r = ConvertRunner(tmp_path)
+    gate, ran, live, peak = threading.Event(), [], [0], [0]
+
+    def fake_run(item):
+        with r._lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        ran.append(item['rel_path'])
+        with r._lock:
+            r._state.update(status='completed')       # finished, worker not yet back in the loop
+        gate.wait(3)
+        with r._lock:
+            live[0] -= 1
+    monkeypatch.setattr(r, '_run_one', fake_run)
+    monkeypatch.setattr('shutil.which', lambda name: '/usr/bin/' + name)
+
+    r.enqueue('a.mkv', 'mp4_h264')
+    assert _wait(lambda: ran == ['a.mkv'])
+    r.pause()
+    r.enqueue('b.mkv', 'mp4_h264')                     # status says completed, worker still alive
+    r.resume()
+    r.enqueue('c.mkv', 'mp4_h264')
+    time.sleep(0.1)
+    assert ran == ['a.mkv'] and len(r._queue) == 2      # nothing started beside the live worker
+    gate.set()
+    assert _wait(lambda: ran == ['a.mkv', 'b.mkv', 'c.mkv'])
+    assert _wait(lambda: not r._queue and not r._worker_busy_locked())
+    assert peak[0] == 1

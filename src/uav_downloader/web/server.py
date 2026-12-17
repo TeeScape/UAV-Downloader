@@ -1043,6 +1043,10 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         self._send(200, task_board.clear(kind))
                     elif act == 'stop':
                         self._send(200, task_board.stop(kind))
+                    elif act == 'pause':
+                        self._send(200, task_board.pause(kind))
+                    elif act == 'resume':
+                        self._send(200, task_board.resume(kind))
                     else:
                         raise ValueError('Unknown task action')
                     return

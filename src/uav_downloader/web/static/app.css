@@ -390,6 +390,7 @@ input.batch-tag{width:120px;margin:0;padding:5px 9px;font-size:12px;min-height:3
 @media(prefers-reduced-motion:reduce){.lib-tile{transition:none}}
 
 .tasks-list{display:flex;flex-direction:column;gap:10px}
+.task-paused{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:5px;font-size:11px;font-weight:600;background:var(--orange-tint);color:var(--orange-text);vertical-align:middle}
 .task-lane{border:1px solid var(--border);border-radius:12px;background:var(--bg-primary);padding:11px 13px}
 .task-lane-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .task-lane-head strong{font-size:13px}

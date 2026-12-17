@@ -19,6 +19,7 @@ import time
 from typing import Any
 
 from .library import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, resolve_safe_path
+from .runner_pause import PausableRunner
 
 _PERCENT_RE = re.compile(r'(\d{1,3})%\|')
 _PROGRESS_KV_RE = re.compile(r'progress=([0-9]*\.?[0-9]+)')
@@ -694,7 +695,7 @@ def _copy_matching_subtitles(src_video: Path, dst_video: Path) -> None:
                     pass
 
 
-class EnhanceRunner:
+class EnhanceRunner(PausableRunner):
     """Single-worker queued background video enhancer (De-mosaic + AI Upscale + GFPGAN)."""
 
     def __init__(self, root: Path, *, notifier=None, history=None, heavy_lock: threading.Lock | None = None):
@@ -797,29 +798,34 @@ class EnhanceRunner:
             raise ValueError('Convertor AI upscale runtime is not installed on this server')
 
         with self._lock:
-            if self._state.get('status') == 'running':
+            if self._state.get('status') == 'running' or self._paused or self._worker_busy_locked():
                 self._queue.append((video, rel_norm, preset, bool(preview), clean_opts, on_complete))
                 return self.snapshot()
-            self._cancelled.clear()
-            self._state = {
-                'status': 'running',
-                'path': rel_norm,
-                'preset': preset,
-                'preview': bool(preview),
-                'stage': 'queued',
-                'percent': 0,
-                'eta': '',
-                'started_at': int(time.time()),
-                'error': '',
-            }
-            self._thread = threading.Thread(
-                target=self._worker,
-                args=(video, rel_norm, preset, bool(preview), clean_opts, on_complete),
-                daemon=True,
-                name='uav-web-enhance',
-            )
-            self._thread.start()
+            self._start_locked((video, rel_norm, preset, bool(preview), clean_opts, on_complete))
             return self.snapshot()
+
+    def _start_locked(self, item: tuple) -> None:
+        video, rel_norm, preset, preview, clean_opts, on_complete = item
+        self._cancelled.clear()
+        self._state = {
+            'status': 'running',
+            'path': rel_norm,
+            'preset': preset,
+            'preview': bool(preview),
+            'stage': 'queued',
+            'percent': 0,
+            'eta': '',
+            'started_at': int(time.time()),
+            'error': '',
+        }
+        self._thread = threading.Thread(
+            target=self._worker,
+            args=(video, rel_norm, preset, bool(preview), clean_opts, on_complete),
+            daemon=True,
+            name='uav-web-enhance',
+        )
+        self._worker_thread = self._thread
+        self._thread.start()
 
     def _worker(
         self,
@@ -837,7 +843,7 @@ class EnhanceRunner:
             video, rel_norm, preset, preview, opts, on_complete = current
             self._run_one(video, rel_norm, preset, preview=preview, options=opts, on_complete=on_complete)
             with self._lock:
-                if self._queue:
+                if self._queue and not self._paused:
                     nxt = self._queue.pop(0)
                     self._state = {
                         'status': 'running',
@@ -853,6 +859,7 @@ class EnhanceRunner:
                     current = nxt
                 else:
                     current = None
+                    self._worker_thread = None  # decided to exit, under the lock
 
     def _set_stage(self, stage: str, percent: int | None = None, eta: str | None = None) -> None:
         with self._lock:
