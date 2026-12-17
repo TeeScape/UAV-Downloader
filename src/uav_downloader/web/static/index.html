@@ -63,7 +63,13 @@
 <select id="watch-sub" title="Auto subtitles"><option value="none">Subtitles: None</option><option value="th">Subtitles: Thai</option><option value="ja">Subtitles: Japanese</option></select>
 <button id="watch-add" class="primary" type="button">Watch</button>
 </div>
-<p class="hint watch-hint">First check only saves what is already on the page; later uploads are queued (max 20 per check, duplicates skipped).</p>
+<div class="watch-form watch-filters">
+<input id="watch-include" type="text" maxlength="440" placeholder="Only titles with (comma-separated, optional)">
+<input id="watch-exclude" type="text" maxlength="440" placeholder="Skip titles with (e.g. VR, compilation)">
+<label class="watch-num">Min <input id="watch-min" type="number" min="0" max="600" step="1" placeholder="0"> min</label>
+<label class="watch-num">Max <input id="watch-max" type="number" min="0" max="600" step="1" placeholder="0"> min</label>
+</div>
+<p class="hint watch-hint">First check only saves what is already on the page; later uploads that pass the filters are queued (max 20 per check, duplicates skipped). Length filters skip only videos whose length the site shows.</p>
 <div id="watch-list"></div></section>
 </div>
 <div id="library-view" hidden>

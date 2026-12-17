@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -24,6 +25,14 @@ MAX_WATCHES = 50
 MAX_SEEN = 600
 MAX_NEW_PER_CHECK = 20
 TICK_SECONDS = 60
+
+MAX_KEYWORDS = 10
+MAX_KEYWORD_LEN = 40
+MAX_MINUTES = 600
+SUB_MODES = {'none', 'th', 'ja', 'en', 'zh'}
+EMPTY_FILTERS = {'include': [], 'exclude': [], 'min_minutes': 0, 'max_minutes': 0}
+_HMS_RE = re.compile(r'^(?:(\d{1,2}):)?(\d{1,3}):(\d{2})$')
+_MIN_RE = re.compile(r'(\d{1,3})\s*(?:min|mins|minutes|分|นาที)', re.I)
 
 _JABLE_HOSTS = {'jable.tv', 'fs1.app', 'jablet.com', 'jablet.tv'}
 _SUPJAV_HOSTS = {'supjav.com', 'www.supjav.com'}
@@ -56,6 +65,73 @@ def default_fetcher(site: str, url: str) -> list[dict]:
     else:
         raise ValueError('Unsupported site')
     return list(B.fetch_page(url) or [])
+
+
+def parse_minutes(raw: Any) -> float | None:
+    """'1:58:32' / '58:32' / '120 min' / '120分' -> minutes; None when unknown."""
+    text = str(raw or '').strip()
+    if not text:
+        return None
+    m = _HMS_RE.match(text)
+    if m:
+        h, mi, se = int(m.group(1) or 0), int(m.group(2)), int(m.group(3))
+        return h * 60 + mi + se / 60
+    m = _MIN_RE.search(text)
+    return float(m.group(1)) if m else None
+
+
+def _keywords(value: Any, field: str) -> list[str]:
+    if isinstance(value, str):
+        value = value.split(',')
+    if not isinstance(value, list):
+        raise ValueError(f'{field} must be a list of words')
+    out: list[str] = []
+    for v in value:
+        if not isinstance(v, str):
+            raise ValueError(f'{field} must be a list of words')
+        word = ' '.join(v.split())
+        if not word:
+            continue
+        if len(word) > MAX_KEYWORD_LEN:
+            raise ValueError(f'Each word in {field} must be at most {MAX_KEYWORD_LEN} characters')
+        if word.casefold() not in (o.casefold() for o in out):
+            out.append(word)
+    if len(out) > MAX_KEYWORDS:
+        raise ValueError(f'At most {MAX_KEYWORDS} words in {field}')
+    return out
+
+
+def validate_filters(data: Any) -> dict:
+    if data is None:
+        return dict(EMPTY_FILTERS, include=[], exclude=[])
+    if not isinstance(data, dict) or set(data) - set(EMPTY_FILTERS):
+        raise ValueError('Filters take include, exclude, min_minutes, max_minutes')
+    out = {'include': _keywords(data.get('include', []), 'include'),
+           'exclude': _keywords(data.get('exclude', []), 'exclude')}
+    for key in ('min_minutes', 'max_minutes'):
+        v = data.get(key, 0)
+        if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= MAX_MINUTES:
+            raise ValueError(f'{key} must be a whole number from 0 to {MAX_MINUTES}')
+        out[key] = v
+    if out['min_minutes'] and out['max_minutes'] and out['min_minutes'] > out['max_minutes']:
+        raise ValueError('Minimum length is longer than maximum length')
+    return out
+
+
+def filter_reason(item: dict, filters: dict) -> str:
+    """'' when the listing item passes; otherwise a short reason. Unknown length passes."""
+    hay = (str(item.get('title') or '') + ' ' + str(item.get('url') or '')).casefold()
+    if filters['include'] and not any(k.casefold() in hay for k in filters['include']):
+        return 'keyword'
+    if any(k.casefold() in hay for k in filters['exclude']):
+        return 'excluded'
+    mins = parse_minutes(item.get('duration'))
+    if mins is not None:
+        if filters['min_minutes'] and mins < filters['min_minutes']:
+            return 'too short'
+        if filters['max_minutes'] and mins > filters['max_minutes']:
+            return 'too long'
+    return ''
 
 
 def validate_listing_url(url: Any) -> tuple[str, str]:
@@ -106,7 +182,9 @@ class WatchManager:
                     'interval_h': w['interval_h'] if w.get('interval_h') in INTERVALS_H else 24,
                     'enabled': bool(w.get('enabled', True)),
                     'resolution': w['resolution'] if w.get('resolution') in QUALITIES else 'highest',
-                    'subtitle_mode': w['subtitle_mode'] if w.get('subtitle_mode') in {'none', 'th', 'ja', 'en', 'zh'} else 'none',
+                    'subtitle_mode': w['subtitle_mode'] if w.get('subtitle_mode') in SUB_MODES else 'none',
+                    'filters': self._load_filters(w.get('filters')),
+                    'total_filtered': int(w.get('total_filtered') or 0),
                     'last_check': float(w.get('last_check') or 0),
                     'last_status': str(w.get('last_status') or '')[:200],
                     'total_queued': int(w.get('total_queued') or 0),
@@ -115,6 +193,13 @@ class WatchManager:
                 })
             except (KeyError, TypeError, ValueError):
                 continue
+
+    @staticmethod
+    def _load_filters(raw: Any) -> dict:
+        try:
+            return validate_filters(raw)
+        except ValueError:
+            return validate_filters(None)
 
     def _save_locked(self) -> None:
         payload = json.dumps({'version': 1, 'watches': self._watches}, ensure_ascii=False).encode('utf-8')
@@ -139,20 +224,14 @@ class WatchManager:
             return {'watches': rows, 'intervals': list(INTERVALS_H)}
 
     def add(self, data: dict) -> dict:
-        allowed = {'url', 'label', 'interval_h', 'resolution', 'subtitle_mode'}
+        allowed = {'url', 'label', 'interval_h', 'resolution', 'subtitle_mode', 'filters'}
         if not isinstance(data, dict) or set(data) - allowed:
             raise ValueError('Unknown watch settings')
         url, site = validate_listing_url(data.get('url'))
-        interval = data.get('interval_h', 24)
-        resolution = data.get('resolution', 'highest')
-        subtitle_mode = data.get('subtitle_mode', 'none')
-        label = data.get('label', '')
-        if interval not in INTERVALS_H:
-            raise ValueError('Interval must be 6, 12 or 24 hours')
-        if resolution not in QUALITIES or subtitle_mode not in {'none', 'th', 'ja', 'en', 'zh'}:
-            raise ValueError('Invalid quality or subtitle mode')
-        if not isinstance(label, str) or len(label) > 80:
-            raise ValueError('Label must be at most 80 characters')
+        opts = self._validate_settings({'interval_h': 24, 'resolution': 'highest', 'subtitle_mode': 'none',
+                                        'label': '', **data})
+        interval, resolution = opts['interval_h'], opts['resolution']
+        subtitle_mode, label, filters = opts['subtitle_mode'], opts['label'], opts.get('filters') or validate_filters(None)
         with self._lock:
             if any(w['url'] == url for w in self._watches):
                 raise ValueError('This page is already watched')
@@ -161,11 +240,52 @@ class WatchManager:
             w = {'id': str(uuid.uuid4()), 'url': url, 'site': site,
                  'label': label.strip() or urlsplit(url).path.strip('/').split('/')[-1][:80] or site,
                  'interval_h': interval, 'enabled': True, 'resolution': resolution,
-                 'subtitle_mode': subtitle_mode, 'last_check': 0.0, 'last_status': 'Waiting for first check',
-                 'total_queued': 0, 'baseline_done': False, 'seen': []}
+                 'subtitle_mode': subtitle_mode, 'filters': filters, 'last_check': 0.0,
+                 'last_status': 'Waiting for first check',
+                 'total_queued': 0, 'total_filtered': 0, 'baseline_done': False, 'seen': []}
             self._watches.append(w)
             self._save_locked()
         self._wake.set()
+        return self.list()
+
+    @staticmethod
+    def _validate_settings(data: dict) -> dict:
+        """Validate the editable settings present in data; returns only those keys."""
+        out: dict = {}
+        if 'interval_h' in data:
+            if data['interval_h'] not in INTERVALS_H or isinstance(data['interval_h'], bool):
+                raise ValueError('Interval must be 6, 12 or 24 hours')
+            out['interval_h'] = data['interval_h']
+        if 'resolution' in data:
+            if data['resolution'] not in QUALITIES:
+                raise ValueError('Invalid quality or subtitle mode')
+            out['resolution'] = data['resolution']
+        if 'subtitle_mode' in data:
+            if data['subtitle_mode'] not in SUB_MODES:
+                raise ValueError('Invalid quality or subtitle mode')
+            out['subtitle_mode'] = data['subtitle_mode']
+        if 'label' in data:
+            if not isinstance(data['label'], str) or len(data['label']) > 80:
+                raise ValueError('Label must be at most 80 characters')
+            out['label'] = data['label']
+        if 'filters' in data:
+            out['filters'] = validate_filters(data['filters'])
+        return out
+
+    def update(self, identity: Any, data: Any) -> dict:
+        """Edit label / interval / quality / subtitles / filters of an existing watch."""
+        allowed = {'label', 'interval_h', 'resolution', 'subtitle_mode', 'filters'}
+        if not isinstance(data, dict) or not data or set(data) - allowed:
+            raise ValueError('Unknown watch settings')
+        opts = self._validate_settings(data)
+        if 'label' in opts and not opts['label'].strip():
+            raise ValueError('Label cannot be empty')
+        with self._lock:
+            w = self._find(identity)
+            if 'label' in opts:
+                opts['label'] = opts['label'].strip()
+            w.update(opts)
+            self._save_locked()
         return self.list()
 
     def _find(self, identity: Any) -> dict:
@@ -218,6 +338,7 @@ class WatchManager:
         try:
             items = self._fetch(w['site'], w['url'])
             urls: list[str] = []
+            info: dict[str, dict] = {}
             for it in items:
                 u = it.get('url') if isinstance(it, dict) else None
                 if not isinstance(u, str) or not u:
@@ -225,6 +346,7 @@ class WatchManager:
                 u = urljoin(w['url'], u)
                 if u not in urls:
                     urls.append(u)
+                    info[u] = it
             error = ''
         except Exception as exc:  # network / mirrors blocked / layout change
             urls, error = [], (type(exc).__name__ + ': ' + str(exc))[:160]
@@ -243,12 +365,16 @@ class WatchManager:
             seen = set(live['seen'])
             fresh = [u for u in urls if u not in seen]
             first = not live['baseline_done']
+            filtered = 0
             if first:
                 live['baseline_done'] = True
                 live['last_status'] = f'Baseline saved ({len(urls)} videos on page); new uploads will be queued'
                 to_queue = []
             else:
-                to_queue = fresh[:MAX_NEW_PER_CHECK]
+                passing = [u for u in fresh if not filter_reason(info.get(u, {'url': u}), live['filters'])]
+                filtered = len(fresh) - len(passing)
+                live['total_filtered'] += filtered
+                to_queue = passing[:MAX_NEW_PER_CHECK]
             live['seen'] = (live['seen'] + fresh)[-MAX_SEEN:]
             settings = {'resolution': live['resolution'], 'subtitle_mode': live['subtitle_mode'],
                         'organize_by_actress': True}
@@ -277,8 +403,9 @@ class WatchManager:
                 try:
                     live = self._find(identity)
                     live['total_queued'] += queued
-                    live['last_status'] = (f'{queued} new queued' + (f', {len(dups)} duplicate' if dups else '')
-                                           if queued or dups else 'No new videos')
+                    live['last_status'] = ((f'{queued} new queued' + (f', {len(dups)} duplicate' if dups else '')
+                                            if queued or dups else 'No new videos')
+                                           + (f', {filtered} filtered out' if filtered else ''))
                     self._save_locked()
                 except ValueError:
                     pass
@@ -290,7 +417,8 @@ class WatchManager:
         elif not first:
             with self._lock:
                 try:
-                    self._find(identity)['last_status'] = 'No new videos'
+                    self._find(identity)['last_status'] = ('No new videos' if not filtered
+                                                           else f'No new videos match ({filtered} filtered out)')
                     self._save_locked()
                 except ValueError:
                     pass

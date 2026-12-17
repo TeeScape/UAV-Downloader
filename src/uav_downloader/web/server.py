@@ -1069,6 +1069,11 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                     fn = watch_mgr.remove if self.path == '/api/watch/remove' else watch_mgr.check_now
                     self._send(200, fn(data['id']))
                     return
+                elif self.path == '/api/watch/update':
+                    if set(data) != {'id', 'settings'} or not isinstance(data['id'], str):
+                        raise ValueError('Expected id and settings')
+                    self._send(200, watch_mgr.update(data['id'], data['settings']))
+                    return
                 elif self.path == '/api/watch/toggle':
                     if set(data) != {'id', 'enabled'} or not isinstance(data['id'], str):
                         raise ValueError('Expected id and enabled')
