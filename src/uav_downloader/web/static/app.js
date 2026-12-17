@@ -539,6 +539,25 @@ function setLibView(view) {
   }
   renderLibrary();
 }
+function libTagChip(t) {
+  const b = node("button", t, "lib-tag" + ($("lib-tag-filter") && $("lib-tag-filter").value.toLowerCase() === t.toLowerCase() ? " on" : ""));
+  b.type = "button"; b.title = "Show only videos tagged " + t;
+  b.onclick = (e) => { e.stopPropagation(); const f = $("lib-tag-filter"); if (!f) return; f.value = f.value.toLowerCase() === t.toLowerCase() ? "" : t; renderLibrary(); };
+  return b;
+}
+function syncTagFilter() {
+  const sel = $("lib-tag-filter"); if (!sel || !libData) return;
+  const cur = sel.value, opts = document.createDocumentFragment();
+  const all = node("option", "All tags"); all.value = ""; opts.append(all);
+  const dl = $("lib-tag-list"), dOpts = document.createDocumentFragment();
+  for (const t of libData.all_tags || []) {
+    const o = node("option", t.tag + " (" + t.count + ")"); o.value = t.tag; opts.append(o);
+    const d = node("option"); d.value = t.tag; dOpts.append(d);
+  }
+  sel.replaceChildren(opts);
+  if ((libData.all_tags || []).some((t) => t.tag === cur)) sel.value = cur;
+  if (dl) dl.replaceChildren(dOpts);
+}
 function libTile(v) {
   const tile = node("article", undefined, "lib-tile" + (libSelected.has(v.path) ? " selected" : ""));
   tile.dataset.videoPath = v.path;
@@ -564,6 +583,7 @@ function libTile(v) {
   const tags = node("div", undefined, "lib-tile-tags");
   for (const a of (v.actresses || []).slice(0, 2)) tags.append(node("span", a, "actress-tag"));
   for (const bg of (v.badges || [])) tags.append(node("span", bg, "lib-badge"));
+  for (const t of (v.tags || [])) tags.append(libTagChip(t));
   if (tags.childNodes.length) body.append(tags);
   const acts = node("div", undefined, "lib-tile-actions");
   const play = node("button", "Play"); play.type = "button"; play.onclick = () => openVideoPlayer(v.path);
@@ -635,8 +655,10 @@ function renderLibrary() {
   folderSel.replaceChildren(fOpts);
   if ((libData.folders || []).includes(currentFolder)) folderSel.value = currentFolder;
 
+  syncTagFilter();
   const q = $("lib-search").value.trim().toLowerCase();
   const folderFilter = folderSel.value;
+  const tagFilter = $("lib-tag-filter") ? $("lib-tag-filter").value.toLowerCase() : "";
   const stFilter = $("lib-status-filter") ? $("lib-status-filter").value : "";
   const sortBy = $("lib-sort") ? $("lib-sort").value : "newest";
   const filtered = (libData.videos || []).filter(v => {
@@ -644,8 +666,9 @@ function renderLibrary() {
     if (stFilter === "th" && !v.has_th_sub) return false;
     if (stFilter === "noth" && v.has_th_sub) return false;
     if (stFilter === "enhanced" && !v.is_enhanced) return false;
+    if (tagFilter && !(v.tags || []).some((t) => t.toLowerCase() === tagFilter)) return false;
     if (!q) return true;
-    const hay = (v.name + " " + (v.code || "") + " " + v.folder + " " + (v.actresses || []).join(" ")).toLowerCase();
+    const hay = (v.name + " " + (v.code || "") + " " + v.folder + " " + (v.actresses || []).join(" ") + " " + (v.tags || []).join(" ")).toLowerCase();
     const compact = hay.replace(/[^a-z0-9\u0080-\uffff]+/g, "");
     return q.split(/\s+/).every(t => hay.includes(t) || compact.includes(t.replace(/[^a-z0-9\u0080-\uffff]+/g, "")));
   });
@@ -695,6 +718,7 @@ function renderLibrary() {
     for (const bg of (v.badges || [])) {
       titleWrap.append(node("span", bg, "lib-badge"));
     }
+    for (const t of (v.tags || [])) titleWrap.append(libTagChip(t));
     titleRow.append(chk, titleWrap);
     infoCol.append(titleRow);
     const meta = fmtBytes(v.size) + " · " + (v.folder ? v.folder : "Root") + " · " + fmtTime(v.mtime);
@@ -2190,6 +2214,30 @@ if ($("lib-view-grid")) setLibView(libView);
 $("lib-folder").onchange=renderLibrary;
 if ($("lib-status-filter")) $("lib-status-filter").onchange = renderLibrary;
 if ($("lib-sort")) $("lib-sort").onchange = renderLibrary;
+if ($("lib-tag-filter")) $("lib-tag-filter").onchange = renderLibrary;
+async function libTagAction(mode) {
+  const inp = $("lib-b-tag"), tag = inp ? inp.value.trim() : "";
+  const paths = Array.from(libSelected);
+  if (!tag) { notice("Type a tag first"); return; }
+  if (!paths.length) return;
+  try {
+    notice("");
+    const res = await api("/api/library/tags", mode === "add" ? {paths, add: [tag]} : {paths, remove: [tag]});
+    const byPath = (res && res.tags) || {};
+    const counts = new Map();
+    for (const v of (libData && libData.videos) || []) {
+      if (Object.prototype.hasOwnProperty.call(byPath, v.path)) v.tags = byPath[v.path];
+      for (const t of v.tags || []) counts.set(t, (counts.get(t) || 0) + 1);
+    }
+    if (libData) libData.all_tags = Array.from(counts, ([t, n]) => ({tag: t, count: n})).sort((a, b) => a.tag.localeCompare(b.tag));
+    if (inp && mode === "add") inp.value = "";
+    renderLibrary();
+    notice((mode === "add" ? "Tagged " : "Removed tag from ") + paths.length + " video(s)", true);
+  } catch (e) { notice(e.message); }
+}
+if ($("lib-b-tag-add")) $("lib-b-tag-add").onclick = () => libTagAction("add");
+if ($("lib-b-tag-rm")) $("lib-b-tag-rm").onclick = () => libTagAction("remove");
+if ($("lib-b-tag")) $("lib-b-tag").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); libTagAction("add"); } };
 $("lib-sub-close").onclick=closeSubtitleEditor;
 if ($("lib-sub-text")) $("lib-sub-text").oninput = () => { subEditorDirty = true; };
 $("lib-sub-save").onclick=async()=>{ if(!editingSubPath)return; try{ notice(""); await api("/api/library/subtitle/save",{path:editingSubPath,content:$("lib-sub-text").value}); subEditorDirty = false; notice("Saved " + editingSubPath, true); await refreshLibrary(); }catch(e){notice(e.message);} };

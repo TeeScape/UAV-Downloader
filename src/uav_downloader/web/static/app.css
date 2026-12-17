@@ -368,6 +368,10 @@ label:has(>input[type=checkbox]){min-height:44px;display:flex;align-items:center
 .lib-tile-meta{font-size:11px;color:var(--label-2);font-variant-numeric:tabular-nums}
 .lib-tile-tags{display:flex;flex-wrap:wrap;gap:4px}
 .lib-tile-tags .actress-tag,.lib-tile-tags .lib-badge{margin:0}
+.lib-tag{display:inline-block;margin-left:5px;padding:1px 7px;border-radius:5px;font-size:10.5px;font-weight:600;background:var(--seg-bg);color:var(--label-2);border:1px solid var(--border);vertical-align:middle;cursor:pointer;font-family:inherit;line-height:1.5;min-height:0}
+.lib-tag:hover,.lib-tag.on{background:var(--blue-tint);color:var(--blue);border-color:transparent}
+.lib-tile-tags .lib-tag{margin:0}
+input.batch-tag{width:120px;margin:0;padding:5px 9px;font-size:12px;min-height:30px}
 .lib-tile-actions{display:flex;gap:6px;margin-top:4px}
 .lib-tile-actions button{flex:1;min-height:30px;padding:4px 8px;font-size:12px}
 @media(prefers-reduced-motion:reduce){.lib-tile{transition:none}}

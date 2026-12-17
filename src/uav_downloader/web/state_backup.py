@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 INCLUDE = ('queue.json', 'history.jsonl', 'tasks.json', 'watch.json', 'admin_settings.json',
-           'health.json', 'disk_history.json', 'glossary.json', 'retention.json')
+           'health.json', 'disk_history.json', 'glossary.json', 'retention.json', 'library_tags.json')
 SECRET_FILES = ('auth.json', 'groq_settings.json', 'translation_llm.json', 'notify.json', 'rapidgator.json')
 KEEP_DAYS = 14
 INTERVAL_SECONDS = 24 * 3600

@@ -47,6 +47,7 @@ from . import disk_forecast as disk_forecast_mod
 from . import state_backup as state_backup_mod
 from . import retention as retention_mod
 from . import glossary_store as glossary_mod
+from . import library_tags as library_tags_mod
 from . import tasks as tasks_mod
 from .ui import HTML, CSS, JS, FAVICON_SVG
 
@@ -110,6 +111,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
     groq_store = GroqSettingsStore(state_dir)
     translator_store = TranslationLlmStore(state_dir)
     glossary_store = glossary_mod.GlossaryStore(state_dir)
+    lib_tags = library_tags_mod.LibraryTags(state_dir)
     from uav_downloader.subtitles import glossary as subtitle_glossary
     subtitle_glossary.set_provider(glossary_store.entries)
     queue._history = history_log
@@ -287,6 +289,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         sub_snap = subtitle_runner.snapshot()
         payload = scan_library(queue.root, sub_snap)
         _attach_covers(payload)
+        lib_tags.attach(payload)
         payload['enhance_task'] = enh_snap
         payload['enhance_capabilities'] = enh_caps
         payload['convert_task'] = conv_snap
@@ -1040,6 +1043,19 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         self._send(200, task_board.stop(kind))
                     else:
                         raise ValueError('Unknown task action')
+                    return
+                elif self.path == '/api/library/tags':
+                    if not set(data) <= {'paths', 'add', 'remove'} or not isinstance(data.get('paths'), list):
+                        raise ValueError('Expected paths with add and/or remove')
+                    rels = []
+                    for p in data['paths'][:library_tags_mod.MAX_PATHS_PER_CALL + 1]:
+                        if not isinstance(p, str):
+                            raise ValueError('Invalid path')
+                        target = resolve_safe_path(queue.root, p, must_exist=True)
+                        if target.suffix.lower() not in VIDEO_EXTENSIONS:
+                            raise ValueError('Only videos can be tagged')
+                        rels.append(target.relative_to(queue.root.resolve()).as_posix())
+                    self._send(200, lib_tags.update(rels, data.get('add'), data.get('remove')))
                     return
                 elif self.path == '/api/subtitle/glossary':
                     if set(data) != {'entries'}:

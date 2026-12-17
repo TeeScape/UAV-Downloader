@@ -74,7 +74,7 @@
 </div>
 <div id="library-view" hidden>
 <div class="lib-toolbar">
-<div class="lib-filters lib-filters-inline"><input id="lib-search" type="search" placeholder="Search code (ssis123), title, or actress…"><select id="lib-folder"><option value="">All folders</option></select><select id="lib-status-filter"><option value="">All statuses</option><option value="th">Has Thai Sub</option><option value="noth">No Thai Sub</option><option value="enhanced">Enhanced / Clean</option></select><select id="lib-sort"><option value="newest">Newest</option><option value="largest">Largest</option><option value="name">Name A–Z</option></select></div>
+<div class="lib-filters lib-filters-inline"><input id="lib-search" type="search" placeholder="Search code (ssis123), title, or actress…"><select id="lib-folder"><option value="">All folders</option></select><select id="lib-status-filter"><option value="">All statuses</option><option value="th">Has Thai Sub</option><option value="noth">No Thai Sub</option><option value="enhanced">Enhanced / Clean</option></select><select id="lib-tag-filter" title="Filter by tag"><option value="">All tags</option></select><select id="lib-sort"><option value="newest">Newest</option><option value="largest">Largest</option><option value="name">Name A–Z</option></select></div>
 <div class="actions">
 <div class="seg sub-view-seg" role="tablist" aria-label="Library view"><button id="lib-view-list" type="button" role="tab" class="active" aria-selected="true">List</button><button id="lib-view-grid" type="button" role="tab" aria-selected="false">Grid</button></div>
 <button id="lib-upload-toggle" type="button">+ Upload</button>
@@ -126,6 +126,9 @@
 <button id="lib-b-clear" type="button">Clear</button>
 <button id="lib-b-mp4" class="primary" type="button">Convert → MP4</button>
 <button id="lib-b-sub" type="button">Thai Sub</button>
+<input id="lib-b-tag" class="batch-tag" type="text" maxlength="24" placeholder="Tag" list="lib-tag-list"><datalist id="lib-tag-list"></datalist>
+<button id="lib-b-tag-add" type="button">Add tag</button>
+<button id="lib-b-tag-rm" type="button">Remove tag</button>
 <select id="lib-b-dest" class="batch-select"><option value="gdrive">Google Drive</option><option value="pikpak">PikPak</option><option value="both">Both Clouds</option></select>
 <button id="lib-b-cloud" type="button">Send to Cloud</button>
 <button id="lib-b-del" class="danger" type="button">Delete Selected</button>
