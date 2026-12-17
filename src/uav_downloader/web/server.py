@@ -48,6 +48,7 @@ from . import state_backup as state_backup_mod
 from . import retention as retention_mod
 from . import glossary_store as glossary_mod
 from . import library_tags as library_tags_mod
+from . import subsearch as subsearch_mod
 from . import tasks as tasks_mod
 from .ui import HTML, CSS, JS, FAVICON_SVG
 
@@ -112,6 +113,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
     translator_store = TranslationLlmStore(state_dir)
     glossary_store = glossary_mod.GlossaryStore(state_dir)
     lib_tags = library_tags_mod.LibraryTags(state_dir)
+    sub_search = subsearch_mod.SubtitleSearch(queue.root)
     from uav_downloader.subtitles import glossary as subtitle_glossary
     subtitle_glossary.set_provider(glossary_store.entries)
     queue._history = history_log
@@ -1043,6 +1045,15 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         self._send(200, task_board.stop(kind))
                     else:
                         raise ValueError('Unknown task action')
+                    return
+                elif self.path == '/api/library/subsearch':
+                    if not set(data) <= {'q', 'lang'} or 'q' not in data:
+                        raise ValueError('Expected q and optional lang')
+                    lang = data.get('lang', '')
+                    if not isinstance(lang, str):
+                        raise ValueError('Invalid lang')
+                    videos = scan_library(queue.root).get('videos', [])
+                    self._send(200, sub_search.search(videos, data['q'], lang))
                     return
                 elif self.path == '/api/library/tags':
                     if not set(data) <= {'paths', 'add', 'remove'} or not isinstance(data.get('paths'), list):

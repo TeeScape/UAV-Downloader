@@ -461,7 +461,7 @@ function savePlayPos(path, sec) {
     localStorage.setItem("uav_play_pos", JSON.stringify(map));
   } catch (_) {}
 }
-async function openVideoPlayer(relPath) {
+async function openVideoPlayer(relPath, startAt) {
   try {
     notice("");
     const res = await api("/api/library/stream-ticket", {path: relPath});
@@ -475,6 +475,7 @@ async function openVideoPlayer(relPath) {
     vid.src = res.video_url;
     if ($("lib-player-speed")) vid.playbackRate = Number($("lib-player-speed").value || 1) || 1;
     vid.onloadedmetadata = () => {
+      if (Number.isFinite(startAt) && startAt >= 0) { try { vid.currentTime = Math.max(0, startAt - 1); vid.play().catch(() => {}); } catch (_) {} return; }
       const saved = Number(getPlayPosMap()[relPath] || 0);
       if (saved > 5 && (!vid.duration || saved < vid.duration - 10)) {
         try { vid.currentTime = saved; } catch (_) {}
@@ -2215,6 +2216,47 @@ $("lib-folder").onchange=renderLibrary;
 if ($("lib-status-filter")) $("lib-status-filter").onchange = renderLibrary;
 if ($("lib-sort")) $("lib-sort").onchange = renderLibrary;
 if ($("lib-tag-filter")) $("lib-tag-filter").onchange = renderLibrary;
+function fmtClock(s) { s = Math.max(0, Math.floor(Number(s) || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : String(m)) + ":" + String(x).padStart(2, "0"); }
+function markText(text, q) {
+  const span = node("span", undefined, "subres-text");
+  const i = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
+  if (i < 0) { span.textContent = text; return span; }
+  span.append(document.createTextNode(text.slice(0, i)), node("mark", text.slice(i, i + q.length)), document.createTextNode(text.slice(i + q.length)));
+  return span;
+}
+function renderSubResults(res) {
+  const box = $("lib-subresults"); if (!box) return;
+  const head = node("div", undefined, "subres-head");
+  const n = (res.results || []).length;
+  head.append(node("span", n ? res.total_hits + " line(s) in " + n + " video(s)" + (res.truncated ? " — showing the first results" : "") : "No subtitle lines match \u201c" + res.query + "\u201d", "meta"));
+  const close = node("button", "Close"); close.type = "button"; close.onclick = () => { box.hidden = true; box.replaceChildren(); };
+  head.append(close);
+  const frag = document.createDocumentFragment(); frag.append(head);
+  for (const r of res.results || []) {
+    const vbox = node("div", undefined, "subres-video");
+    const t = node("p", (r.code ? r.code + " · " : "") + r.name, "subres-title"); t.title = r.path;
+    vbox.append(t);
+    for (const h of r.hits || []) {
+      const b = node("button", undefined, "subres-hit"); b.type = "button"; b.title = "Play from " + fmtClock(h.start);
+      b.append(node("span", fmtClock(h.start) + " " + String(h.lang || "").toUpperCase(), "subres-time"), markText(h.text, res.query));
+      b.onclick = () => openVideoPlayer(r.path, h.start);
+      vbox.append(b);
+    }
+    if (r.more) vbox.append(node("p", "More lines in this video — refine the search to see them.", "meta"));
+    frag.append(vbox);
+  }
+  box.replaceChildren(frag); box.hidden = false;
+}
+async function runSubSearch() {
+  const q = ($("lib-sub-q") ? $("lib-sub-q").value : "").trim();
+  if (q.length < 2) { notice("Type at least 2 characters to search subtitles"); return; }
+  const btn = $("lib-sub-go"); if (btn) btn.disabled = true;
+  try { notice(""); renderSubResults(await api("/api/library/subsearch", {q, lang: $("lib-sub-lang") ? $("lib-sub-lang").value : ""})); }
+  catch (e) { notice(e.message); }
+  finally { if (btn) btn.disabled = false; }
+}
+if ($("lib-sub-go")) $("lib-sub-go").onclick = runSubSearch;
+if ($("lib-sub-q")) $("lib-sub-q").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); runSubSearch(); } };
 async function libTagAction(mode) {
   const inp = $("lib-b-tag"), tag = inp ? inp.value.trim() : "";
   const paths = Array.from(libSelected);
