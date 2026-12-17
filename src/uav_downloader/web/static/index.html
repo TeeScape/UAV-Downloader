@@ -294,6 +294,12 @@
 <div class="actions"><button id="tx-save" class="primary" type="button">Save Translator</button><button id="tx-clear-openai" type="button">Clear OpenAI Key</button></div>
 </div>
 </div>
+<div class="settings-card gl-card">
+<div class="sc-head"><strong>3. Name Glossary</strong><span id="gl-status" class="meta">0 terms</span></div>
+<p class="meta settings-sub">One term per line: <code>Japanese = Thai | English</code>. Used by the OpenAI and Groq translators so actress names and fixed terms come out the same every time. Lines starting with # are ignored.</p>
+<textarea id="gl-text" class="gl-text" rows="8" spellcheck="false" placeholder="三上悠亜 = มิคามิ ยูอะ | Yua Mikami&#10;河北彩花 = คาวาคิตะ ไซกะ | Saika Kawakita"></textarea>
+<div class="actions"><button id="gl-save" class="primary" type="button">Save Glossary</button></div>
+</div>
 </section>
 <section id="admin-pane-alerts" hidden>
 <div class="section-head"><h2>Webhook Alerts</h2><label class="toggle toggle-inline"><input id="nt-enabled" type="checkbox"><span>Enabled</span></label></div>

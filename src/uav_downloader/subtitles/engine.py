@@ -4614,8 +4614,15 @@ def _translate_api_direct(
 
     cache_version = _translation_api_memory_version(profile)
     misses = [source for source in unique if source not in resolved]
+    from uav_downloader.subtitles import glossary as _glossary
+    glossary_terms = _glossary.terms_for(target_language, misses)
+    # Cues that contain a glossary term are always re-translated so an edited
+    # glossary takes effect instead of reusing an older cached wording.
+    glossed = {source for source in misses
+               if any(term in source for term, _ in glossary_terms)}
     cached = _translation_memory_lookup(
-        misses, 'ja', target_language, cache_version)
+        [source for source in misses if source not in glossed],
+        'ja', target_language, cache_version)
     for source, translated in cached.items():
         try:
             resolved[source] = _validate_translation(
@@ -4678,6 +4685,8 @@ def _translate_api_direct(
             }
             if live_hook is not None:
                 call_kwargs['batch_callback'] = report_api_batch
+            if glossary_terms:
+                call_kwargs['glossary'] = glossary_terms
             result = translate_llm_cues(
                 [representative[source] for source in misses],
                 llm_settings,

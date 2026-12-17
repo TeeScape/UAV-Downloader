@@ -167,6 +167,36 @@ if ($("bk-run")) $("bk-run").onclick = async () => {
   try { notice(""); renderBackup(await api("/api/backup/state/run", {})); backupTimer = setTimeout(loadBackup, 1500); } catch (e) { notice(e.message); }
 };
 function fmtGB(b) { const n = Number(b); return Number.isFinite(n) && n > 0 ? (n / 1073741824).toFixed(1) + " GB" : "?"; }
+function glossaryToText(entries) {
+  return (entries || []).map((e) => e.src + " = " + (e.th || "") + (e.en ? " | " + e.en : "") + (e.zh ? " | " + e.zh : "")).join("\n");
+}
+function glossaryFromText(text) {
+  const out = [];
+  String(text || "").split("\n").forEach((raw, i) => {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) return;
+    const eq = line.indexOf("=");
+    if (eq < 1) throw new Error("Line " + (i + 1) + ": use  Japanese = Thai | English");
+    const parts = line.slice(eq + 1).split("|").map((p) => p.trim());
+    out.push({src: line.slice(0, eq).trim(), th: parts[0] || "", en: parts[1] || "", zh: parts[2] || ""});
+  });
+  return out;
+}
+function renderGlossary(g) {
+  if (!g) return;
+  const n = (g.entries || []).length;
+  if ($("gl-status")) $("gl-status").textContent = n + (n === 1 ? " term" : " terms") + " · max " + g.max_entries;
+  if ($("gl-text") && document.activeElement !== $("gl-text")) $("gl-text").value = glossaryToText(g.entries);
+}
+async function loadGlossary() { if (!token || !$("gl-text")) return; try { renderGlossary(await api("/api/subtitle/glossary")); } catch (_) {} }
+if ($("gl-save")) $("gl-save").onclick = async () => {
+  let entries;
+  try { entries = glossaryFromText($("gl-text") ? $("gl-text").value : ""); } catch (e) { notice(e.message); return; }
+  $("gl-save").disabled = true;
+  try { notice(""); const g = await api("/api/subtitle/glossary", {entries}); if ($("gl-text")) $("gl-text").value = glossaryToText(g.entries); renderGlossary(g); notice("Glossary saved", true); }
+  catch (e) { notice(e.message); }
+  finally { $("gl-save").disabled = false; }
+};
 let retentionTimer = null;
 function rtDays() { return $("rt-days") ? Number($("rt-days").value) : 14; }
 function retentionText(r) {
@@ -253,7 +283,7 @@ if ($("rg-clear")) $("rg-clear").onclick = async () => {
   try { renderRapidgator(await api("/api/rapidgator", {clear: true})); $("rg-login").value = ""; $("rg-login").placeholder = "you@example.com"; notice("Rapidgator account removed", true); } catch (e) { notice(e.message); }
 };
 async function refreshAdmin() {
-  loadHealth(); loadRapidgator(); loadBackup(); loadRetention();
+  loadHealth(); loadRapidgator(); loadBackup(); loadRetention(); loadGlossary();
   if (!token) return;
   try {
     const reqs = [api("/api/admin/info"), api("/api/notify/config"), api("/api/system")];

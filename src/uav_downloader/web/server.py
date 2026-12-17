@@ -46,6 +46,7 @@ from . import rapidgator as rapidgator_mod
 from . import disk_forecast as disk_forecast_mod
 from . import state_backup as state_backup_mod
 from . import retention as retention_mod
+from . import glossary_store as glossary_mod
 from . import tasks as tasks_mod
 from .ui import HTML, CSS, JS, FAVICON_SVG
 
@@ -108,6 +109,9 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
     task_store = task_store_mod.TaskStore(state_dir)
     groq_store = GroqSettingsStore(state_dir)
     translator_store = TranslationLlmStore(state_dir)
+    glossary_store = glossary_mod.GlossaryStore(state_dir)
+    from uav_downloader.subtitles import glossary as subtitle_glossary
+    subtitle_glossary.set_provider(glossary_store.entries)
     queue._history = history_log
     subtitle_runner = LibrarySubtitleRunner(
         queue.root,
@@ -422,6 +426,9 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
             elif self.path == '/api/tasks':
                 if self._auth():
                     self._send(200, task_board.snapshot())
+            elif self.path == '/api/subtitle/glossary':
+                if self._auth():
+                    self._send(200, glossary_store.status())
             elif self.path == '/api/retention':
                 if self._auth():
                     self._send(200, retention.status())
@@ -1033,6 +1040,11 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         self._send(200, task_board.stop(kind))
                     else:
                         raise ValueError('Unknown task action')
+                    return
+                elif self.path == '/api/subtitle/glossary':
+                    if set(data) != {'entries'}:
+                        raise ValueError('Expected entries')
+                    self._send(200, glossary_store.replace(data['entries']))
                     return
                 elif self.path == '/api/retention':
                     self._send(200, retention.update(data))

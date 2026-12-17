@@ -343,6 +343,8 @@ label:has(>input[type=checkbox]){min-height:44px;display:flex;align-items:center
 .health-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
 .health-row{display:grid;grid-template-columns:52px 140px 1fr;gap:8px;align-items:center;font-size:12.5px}
 .health-row .status{text-align:center}
+.gl-card{margin-top:12px}
+.gl-text{width:100%;min-height:150px;font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.5;resize:vertical}
 .rt-form{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:8px;font-size:12.5px}
 .rt-form input[type=number]{width:64px;margin:0 4px}
 .rt-form button{margin:0}

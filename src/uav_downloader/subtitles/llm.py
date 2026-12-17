@@ -106,6 +106,7 @@ def translate_cues(
         progress_callback: Optional[ProgressCallback] = None,
         batch_callback: Optional[Callable[[list[tuple[str, str]]], None]] = None,
         session: Optional[requests.Session] = None,
+        glossary: Sequence[tuple[str, str]] = (),
 ) -> LlmTranslationResult:
     """Translate cue text in bounded batches while preserving exact cue order.
 
@@ -168,6 +169,7 @@ def translate_cues(
                 source_language,
                 target_language,
                 cancel_check,
+                glossary=glossary,
             )
             translated.extend(batch_out)
             completed += len(batch)
@@ -254,9 +256,11 @@ def _request_batch(
         source_language: str,
         target_language: str,
         cancel_check: Optional[CancelCheck],
+        glossary: Sequence[tuple[str, str]] = (),
 ) -> list[str]:
     headers, payload = _request_payload(
-        batch, settings, api_key, source_language, target_language)
+        batch, settings, api_key, source_language, target_language,
+        glossary=glossary)
     timeout = (
         float(settings.connect_timeout_seconds),
         float(settings.timeout_seconds),
@@ -337,6 +341,7 @@ def _request_payload(
         api_key: str,
         source_language: str,
         target_language: str,
+        glossary: Sequence[tuple[str, str]] = (),
 ) -> tuple[dict, dict]:
     system_prompt = (
         'You are a professional subtitle translator. Translate faithfully and '
@@ -359,6 +364,7 @@ def _request_payload(
         f'{target_language}. Return one JSON array in the same order and with '
         'exactly the same IDs. Every item must contain exactly two fields: '
         '"id" (integer) and "text" (non-empty translated string).\n'
+        + _glossary_block(batch, glossary)
         + json.dumps(batch, ensure_ascii=False, separators=(',', ':'))
     )
 
@@ -420,6 +426,20 @@ def _request_payload(
             },
         }
     return headers, payload
+
+
+def _glossary_block(batch: list[dict], glossary: Sequence[tuple[str, str]]) -> str:
+    """Fixed translations for names/terms that occur in this batch (may be empty)."""
+    if not glossary:
+        return ''
+    from uav_downloader.subtitles.glossary import for_batch
+    terms = for_batch(glossary, (str(item.get('text') or '') for item in batch))
+    if not terms:
+        return ''
+    pairs = [{'source': src, 'use': dst} for src, dst in terms]
+    return ('Glossary: whenever a cue contains a "source" term, translate it exactly as '
+            'its "use" value (names and fixed terms chosen by the user):\n'
+            + json.dumps(pairs, ensure_ascii=False, separators=(',', ':')) + '\n')
 
 
 def _translation_json_schema() -> dict:
