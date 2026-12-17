@@ -167,6 +167,62 @@ if ($("bk-run")) $("bk-run").onclick = async () => {
   try { notice(""); renderBackup(await api("/api/backup/state/run", {})); backupTimer = setTimeout(loadBackup, 1500); } catch (e) { notice(e.message); }
 };
 function fmtGB(b) { const n = Number(b); return Number.isFinite(n) && n > 0 ? (n / 1073741824).toFixed(1) + " GB" : "?"; }
+let retentionTimer = null;
+function rtDays() { return $("rt-days") ? Number($("rt-days").value) : 14; }
+function retentionText(r) {
+  const l = r.last || {};
+  let t = (r.enabled ? "Daily · older than " + r.days + " d" : "Off") + " · checks " + r.remote;
+  if (r.running) return t + " · running…";
+  if (l.at) {
+    t += " · last " + (l.mode === "delete" ? "run" : "preview") + " " + fmtTime(l.at) + ": ";
+    t += l.error ? l.error : l.mode === "delete"
+      ? l.deleted + " deleted, " + fmtGB(l.freed_bytes) + " freed"
+      : l.matched + " files on Drive (" + fmtGB(l.bytes) + ")";
+    if (!l.error) t += ", " + l.not_on_drive + " not on Drive" + (l.size_mismatch ? ", " + l.size_mismatch + " size differs" : "");
+  }
+  return t;
+}
+function renderRetention(r) {
+  const el = $("rt-status"); if (!el || !r) return;
+  el.textContent = retentionText(r);
+  el.className = "meta" + (r.last && r.last.error && !r.running ? " health-bad" : "");
+  if ($("rt-enabled")) $("rt-enabled").checked = !!r.enabled;
+  if ($("rt-days") && document.activeElement !== $("rt-days")) $("rt-days").value = r.days;
+  if ($("rt-run")) $("rt-run").disabled = !!r.running;
+  if ($("rt-preview")) $("rt-preview").disabled = !!r.running;
+}
+function renderRetentionList(res) {
+  const box = $("rt-list"); if (!box) return;
+  box.textContent = "";
+  const files = res.files || [];
+  if (!files.length) { box.hidden = true; return; }
+  for (const f of files) {
+    const row = document.createElement("div"); row.className = "rt-row";
+    const a = document.createElement("span"); a.textContent = f.path; a.title = f.path;
+    const b = document.createElement("span"); b.className = "meta"; b.textContent = fmtGB(f.size);
+    row.append(a, b); box.append(row);
+  }
+  if (res.matched > files.length) { const m = document.createElement("div"); m.className = "meta"; m.textContent = "… and " + (res.matched - files.length) + " more"; box.append(m); }
+  box.hidden = false;
+}
+async function loadRetention() {
+  clearTimeout(retentionTimer);
+  if (!token || !$("rt-status")) return;
+  try { const r = await api("/api/retention"); renderRetention(r); if (r.running) retentionTimer = setTimeout(loadRetention, 2000); } catch (_) {}
+}
+if ($("rt-save")) $("rt-save").onclick = async () => {
+  try { notice(""); renderRetention(await api("/api/retention", {enabled: !!($("rt-enabled") && $("rt-enabled").checked), days: rtDays()})); notice("Retention saved", true); } catch (e) { notice(e.message); }
+};
+if ($("rt-preview")) $("rt-preview").onclick = async () => {
+  $("rt-preview").disabled = true; if ($("rt-status")) $("rt-status").textContent = "Checking Google Drive…";
+  try { notice(""); const res = await api("/api/retention/run", {mode: "preview", days: rtDays()}); renderRetentionList(res); } catch (e) { notice(e.message); }
+  loadRetention();
+};
+if ($("rt-run")) $("rt-run").onclick = async () => {
+  const days = rtDays();
+  if (!confirm("Delete local files older than " + days + " days that are verified on Google Drive? This cannot be undone on the server.")) return;
+  try { notice(""); renderRetention(await api("/api/retention/run", {mode: "delete", days})); if ($("rt-list")) $("rt-list").hidden = true; retentionTimer = setTimeout(loadRetention, 2000); } catch (e) { notice(e.message); }
+};
 function renderRapidgator(st) {
   const el = $("rg-status"); if (!el) return;
   let txt = "Not configured", bad = false;
@@ -197,7 +253,7 @@ if ($("rg-clear")) $("rg-clear").onclick = async () => {
   try { renderRapidgator(await api("/api/rapidgator", {clear: true})); $("rg-login").value = ""; $("rg-login").placeholder = "you@example.com"; notice("Rapidgator account removed", true); } catch (e) { notice(e.message); }
 };
 async function refreshAdmin() {
-  loadHealth(); loadRapidgator(); loadBackup();
+  loadHealth(); loadRapidgator(); loadBackup(); loadRetention();
   if (!token) return;
   try {
     const reqs = [api("/api/admin/info"), api("/api/notify/config"), api("/api/system")];

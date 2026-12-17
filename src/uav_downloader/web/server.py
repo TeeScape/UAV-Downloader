@@ -45,6 +45,7 @@ from . import healthcheck as health_mod
 from . import rapidgator as rapidgator_mod
 from . import disk_forecast as disk_forecast_mod
 from . import state_backup as state_backup_mod
+from . import retention as retention_mod
 from . import tasks as tasks_mod
 from .ui import HTML, CSS, JS, FAVICON_SVG
 
@@ -133,6 +134,11 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
     state_bk = state_backup_mod.StateBackup(
         state_dir, notifier=notifier, history=history_log,
         autostart=os.environ.get('UAV_STATE_BACKUP', '1') != '0',
+    )
+    retention = retention_mod.Retention(
+        state_dir, queue.root, notifier=notifier, history=history_log,
+        is_busy=lambda: bool((lambda b: b['total_running'] + b['total_queued'])(task_board.snapshot())),
+        autostart=os.environ.get('UAV_RETENTION', '1') != '0',
     )
     health = health_mod.SubtitleHealthCheck(
         state_dir, notifier=notifier, history=history_log,
@@ -416,6 +422,9 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
             elif self.path == '/api/tasks':
                 if self._auth():
                     self._send(200, task_board.snapshot())
+            elif self.path == '/api/retention':
+                if self._auth():
+                    self._send(200, retention.status())
             elif self.path == '/api/backup/state':
                 if self._auth():
                     self._send(200, state_bk.status())
@@ -1024,6 +1033,16 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         self._send(200, task_board.stop(kind))
                     else:
                         raise ValueError('Unknown task action')
+                    return
+                elif self.path == '/api/retention':
+                    self._send(200, retention.update(data))
+                    return
+                elif self.path == '/api/retention/run':
+                    mode = data.get('mode')
+                    if mode not in ('preview', 'delete') or set(data) - {'mode', 'days'}:
+                        raise ValueError('Expected {mode: preview|delete, days?}')
+                    self._send(200 if mode == 'preview' else 202,
+                               retention.run_now(delete=mode == 'delete', days=data.get('days')))
                     return
                 elif self.path == '/api/backup/state/run':
                     if data:

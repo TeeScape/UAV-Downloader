@@ -251,6 +251,11 @@
 <div class="health-card">
 <div class="health-head"><div><strong>State Backup</strong> <span id="bk-status" class="meta">Daily to Google Drive · queue, history, watch lists, settings (no passwords or API keys) · keeps 14 days</span></div><button id="bk-run" type="button">Back up now</button></div>
 </div>
+<div class="health-card">
+<div class="health-head"><div><strong>Retention</strong> <span id="rt-status" class="meta">Deletes local files only after the same file (same size) is verified on Google Drive</span></div><div class="actions"><button id="rt-preview" type="button">Preview</button><button id="rt-run" class="danger" type="button">Delete now</button></div></div>
+<div class="rt-form"><label class="toggle toggle-inline"><input id="rt-enabled" type="checkbox"> Run daily</label><label>Older than <input id="rt-days" type="number" min="1" max="365" step="1" value="14"> days</label><button id="rt-save" type="button">Save</button></div>
+<div id="rt-list" class="rt-list" hidden></div>
+</div>
 </section>
 <section id="admin-pane-account" hidden>
 <div class="section-head"><h2>Account &amp; Basic Auth</h2><span id="ad-cred-status" class="meta">PBKDF2-SHA256 · chmod 600</span></div>
