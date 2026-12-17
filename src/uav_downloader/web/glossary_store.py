@@ -16,6 +16,7 @@ MAX_ENTRIES = 300
 MAX_SRC = 60
 MAX_DST = 80
 FIELDS = ('th', 'en', 'zh')
+MAX_TEXT = 64 * 1024  # the editor text as typed (keeps # comment lines and order)
 
 
 def _clean(value, limit: int, what: str) -> str:
@@ -57,9 +58,12 @@ class GlossaryStore:
         self.path = Path(state_dir) / 'glossary.json'
         self._lock = threading.Lock()
         self._entries: list[dict] = []
+        self._text = ''
         try:
             data = json.loads(self.path.read_text(encoding='utf-8'))
             self._entries = validate_entries(data.get('entries', []) if isinstance(data, dict) else [])
+            text = data.get('text') if isinstance(data, dict) else None
+            self._text = text if isinstance(text, str) and len(text) <= MAX_TEXT else ''
         except (OSError, ValueError):
             pass
 
@@ -68,11 +72,19 @@ class GlossaryStore:
             return [dict(e) for e in self._entries]
 
     def status(self) -> dict:
-        return {'entries': self.entries(), 'max_entries': MAX_ENTRIES}
+        with self._lock:
+            text = self._text
+        return {'entries': self.entries(), 'text': text, 'max_entries': MAX_ENTRIES}
 
-    def replace(self, raw) -> dict:
+    def replace(self, raw, text=None) -> dict:
+        """Replace all entries. `text` is the editor text they came from, stored only so the
+        editor can show comments again; translation uses `entries` alone."""
         entries = validate_entries(raw)
-        payload = json.dumps({'version': 1, 'entries': entries}, ensure_ascii=False).encode('utf-8')
+        if text is None:
+            text = ''
+        if not isinstance(text, str) or len(text) > MAX_TEXT:
+            raise ValueError('Glossary text is too long')
+        payload = json.dumps({'version': 1, 'entries': entries, 'text': text}, ensure_ascii=False).encode('utf-8')
         with self._lock:
             tmp = self.path.with_suffix('.tmp')
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -80,4 +92,5 @@ class GlossaryStore:
                 fh.write(payload)
             os.replace(tmp, self.path)
             self._entries = entries
+            self._text = text
         return self.status()

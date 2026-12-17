@@ -81,3 +81,19 @@ def test_engine_passes_glossary_and_skips_cache_for_glossed_cues(monkeypatch):
     assert seen['texts'] == ['三上悠亜さん,こんにちは']                # engine-normalized cue
     assert seen['glossary'][0] == ('三上悠亜', 'มิคามิ ยูอะ')
     assert out[1] == 'แคช' and out[0].startswith('แปล')
+
+
+def test_store_keeps_editor_text(tmp_path):
+    import pytest
+    from uav_downloader.web.glossary_store import GlossaryStore, MAX_TEXT
+    s = GlossaryStore(tmp_path)
+    text = '# actresses\n三上 = มิคามิ\n\n# places\n東京 = โตเกียว | Tokyo'
+    s.replace([{'src': '三上', 'th': 'มิคามิ'}, {'src': '東京', 'th': 'โตเกียว', 'en': 'Tokyo'}], text)
+    again = GlossaryStore(tmp_path).status()
+    assert again['text'] == text and len(again['entries']) == 2
+    s.replace([{'src': '三上', 'th': 'มิคามิ'}])                 # old clients: no text
+    assert GlossaryStore(tmp_path).status()['text'] == ''
+    with pytest.raises(ValueError):
+        s.replace([], 'x' * (MAX_TEXT + 1))
+    with pytest.raises(ValueError):
+        s.replace([], 5)

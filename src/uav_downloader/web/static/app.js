@@ -173,7 +173,7 @@ async function loadBackup() {
 if ($("bk-run")) $("bk-run").onclick = async () => {
   try { notice(""); renderBackup(await api("/api/backup/state/run", {})); backupTimer = setTimeout(loadBackup, 1500); } catch (e) { notice(e.message); }
 };
-function fmtGB(b) { const n = Number(b); return Number.isFinite(n) && n > 0 ? (n / 1073741824).toFixed(1) + " GB" : "?"; }
+function fmtGB(b) { const n = b === null || b === undefined || b === "" ? NaN : Number(b); return Number.isFinite(n) && n >= 0 ? (n / 1073741824).toFixed(1) + " GB" : "?"; }
 function glossaryToText(entries) {
   return (entries || []).map((e) => e.src + " = " + (e.th || "") + (e.en ? " | " + e.en : "") + (e.zh ? " | " + e.zh : "")).join("\n");
 }
@@ -193,14 +193,14 @@ function renderGlossary(g) {
   if (!g) return;
   const n = (g.entries || []).length;
   if ($("gl-status")) $("gl-status").textContent = n + (n === 1 ? " term" : " terms") + " · max " + g.max_entries;
-  if ($("gl-text") && document.activeElement !== $("gl-text")) $("gl-text").value = glossaryToText(g.entries);
+  if ($("gl-text") && document.activeElement !== $("gl-text")) $("gl-text").value = g.text || glossaryToText(g.entries);
 }
 async function loadGlossary() { if (!token || !$("gl-text")) return; try { renderGlossary(await api("/api/subtitle/glossary")); } catch (_) {} }
 if ($("gl-save")) $("gl-save").onclick = async () => {
-  let entries;
-  try { entries = glossaryFromText($("gl-text") ? $("gl-text").value : ""); } catch (e) { notice(e.message); return; }
+  let entries; const text = $("gl-text") ? $("gl-text").value : "";
+  try { entries = glossaryFromText(text); } catch (e) { notice(e.message); return; }
   $("gl-save").disabled = true;
-  try { notice(""); const g = await api("/api/subtitle/glossary", {entries}); if ($("gl-text")) $("gl-text").value = glossaryToText(g.entries); renderGlossary(g); notice("Glossary saved", true); }
+  try { notice(""); const g = await api("/api/subtitle/glossary", {entries, text}); renderGlossary(g); notice("Glossary saved", true); }
   catch (e) { notice(e.message); }
   finally { $("gl-save").disabled = false; }
 };

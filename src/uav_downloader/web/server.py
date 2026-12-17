@@ -1073,9 +1073,9 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                     self._send(200, lib_tags.update(rels, data.get('add'), data.get('remove')))
                     return
                 elif self.path == '/api/subtitle/glossary':
-                    if set(data) != {'entries'}:
+                    if 'entries' not in data or set(data) - {'entries', 'text'}:
                         raise ValueError('Expected entries')
-                    self._send(200, glossary_store.replace(data['entries']))
+                    self._send(200, glossary_store.replace(data['entries'], data.get('text')))
                     return
                 elif self.path == '/api/retention':
                     self._send(200, retention.update(data))
