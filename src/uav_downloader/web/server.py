@@ -173,7 +173,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
     task_board = tasks_mod.TaskBoard({
         'subtitle': subtitle_runner, 'convert': convert_runner, 'enhance': enhance_runner,
         'export': export_runner, 'pikpak': pikpak_runner,
-    })
+    }, state_dir=state_dir)
     def _on_download_complete(job):
         rel_path = str(job.get('output_path') or '').strip()
         if not rel_path:

@@ -164,3 +164,35 @@ def test_no_second_worker_in_end_of_task_window(tmp_path, monkeypatch):
     assert _wait(lambda: ran == ['a.mkv', 'b.mkv', 'c.mkv'])
     assert _wait(lambda: not r._queue and not r._worker_busy_locked())
     assert peak[0] == 1
+
+
+def test_paused_lanes_survive_restart(tmp_path, monkeypatch):
+    (tmp_path / 'a.mkv').write_bytes(b'0')
+    monkeypatch.setattr('shutil.which', lambda name: '/usr/bin/' + name)
+    r1 = ConvertRunner(tmp_path)
+    b1 = TaskBoard({'convert': r1, 'export': _Runner([])}, state_dir=tmp_path / 'st')
+    b1.pause('convert')
+    assert (tmp_path / 'st' / 'tasks_paused.json').read_text() == '["convert"]'
+
+    r2 = ConvertRunner(tmp_path)                       # "restart"
+    ran = []
+    monkeypatch.setattr(r2, '_run_one', lambda item: ran.append(item['rel_path']))
+    b2 = TaskBoard({'convert': r2}, state_dir=tmp_path / 'st')
+    assert r2.is_paused()
+    r2.enqueue('a.mkv', 'mp4_h264')                    # e.g. a restored queue item
+    time.sleep(0.1)
+    assert ran == [] and len(r2._queue) == 1
+    b2.resume('convert')
+    assert _wait(lambda: ran == ['a.mkv'])
+    assert (tmp_path / 'st' / 'tasks_paused.json').read_text() == '[]'
+
+
+def test_bad_pause_file_is_ignored(tmp_path):
+    st = tmp_path / 'st'; st.mkdir()
+    (st / 'tasks_paused.json').write_text('{not json')
+    r = ConvertRunner(tmp_path)
+    TaskBoard({'convert': r}, state_dir=st)
+    assert not r.is_paused()
+    (st / 'tasks_paused.json').write_text('["convert", "nope", 3]')
+    TaskBoard({'convert': r}, state_dir=st)
+    assert r.is_paused()

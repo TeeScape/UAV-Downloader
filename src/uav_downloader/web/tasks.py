@@ -7,6 +7,11 @@ remove/move safe even if the worker pops between a list call and an action.
 """
 from __future__ import annotations
 
+import json
+import os
+import tempfile
+import threading
+from pathlib import Path
 from typing import Any
 
 KINDS = ('subtitle', 'convert', 'enhance', 'export', 'pikpak')
@@ -36,8 +41,42 @@ def describe(kind: str, item: Any) -> dict[str, str]:
 
 
 class TaskBoard:
-    def __init__(self, runners: dict[str, Any]):
+    def __init__(self, runners: dict[str, Any], state_dir: Path | str | None = None):
         self.runners = {k: r for k, r in runners.items() if k in KINDS and r is not None}
+        self._pause_lock = threading.Lock()  # one pause/resume + save at a time, so the file matches
+        # Paused lanes survive a restart. Build the board before restoring saved queues, so a
+        # paused lane holds its restored items instead of starting them.
+        self._pause_file = Path(state_dir) / 'tasks_paused.json' if state_dir is not None else None
+        for kind in self._load_paused():
+            r = self.runners.get(kind)
+            if r is not None and callable(getattr(r, 'pause', None)):
+                r.pause()
+
+    def _load_paused(self) -> list[str]:
+        if self._pause_file is None:
+            return []
+        try:
+            data = json.loads(self._pause_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return []
+        return [k for k in data if k in KINDS] if isinstance(data, list) else []
+
+    def _save_paused(self) -> None:
+        if self._pause_file is None:
+            return
+        kinds = [k for k in KINDS if k in self.runners and getattr(self.runners[k], '_paused', False)]
+        self._pause_file.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self._pause_file.parent, prefix='.tasks_paused.')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(kinds, f)
+            os.replace(tmp, self._pause_file)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     def _runner(self, kind: str):
         r = self.runners.get(kind)
@@ -116,14 +155,18 @@ class TaskBoard:
         r = self._runner(kind)
         if not callable(getattr(r, 'pause', None)):
             raise ValueError('This queue cannot be paused')
-        r.pause()
+        with self._pause_lock:
+            r.pause()
+            self._save_paused()
         return self.snapshot()
 
     def resume(self, kind: str) -> dict:
         r = self._runner(kind)
         if not callable(getattr(r, 'resume', None)):
             raise ValueError('This queue cannot be paused')
-        r.resume()
+        with self._pause_lock:
+            r.resume()
+            self._save_paused()
         return self.snapshot()
 
     def stop(self, kind: str) -> dict:

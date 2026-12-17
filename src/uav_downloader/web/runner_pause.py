@@ -5,7 +5,8 @@ the next queued item, and new work is queued instead of started. Resume starts t
 queued item if the runner is idle. A runner using this mixin provides `_lock`, `_state`,
 `_queue` and `_start_locked(item)` (start one item; called with `_lock` held; it sets
 `_worker_thread`, and the worker sets it to None under the lock when it stops taking work).
-The flag lives in memory: a service restart resumes every lane.
+The flag itself lives in memory; TaskBoard saves which lanes are paused and re-applies them
+at startup.
 """
 from __future__ import annotations
 
