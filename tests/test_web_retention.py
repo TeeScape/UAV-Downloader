@@ -1,3 +1,4 @@
+import time
 import json
 import os
 import subprocess
@@ -150,8 +151,18 @@ def test_days_override_is_validated_and_used(env):
     _file(root, 'young.mp4', 3, mtime=NOW - 5 * 86400)
     fake = FakeRclone({'gdrive:converted': [{'Name': 'young.mp4', 'Size': 3, 'ModTime': _mt(NOW - 5 * 86400)}]})
     r = _make(state, root, fake)
-    assert r.run_now(delete=False)['matched'] == 0           # saved days = 14
-    assert r.run_now(delete=False, days=3)['matched'] == 1   # override
+    def preview(**kw):
+        assert r.run_now(delete=False, **kw)['running'] is True     # returns at once
+        for _ in range(300):
+            st = r.status()
+            if not st['running']:
+                return st
+            time.sleep(0.01)
+        raise AssertionError('preview did not finish')
+    st = preview()
+    assert st['last']['matched'] == 0 and st['files'] == []          # saved days = 14
+    st = preview(days=3)                                             # override
+    assert st['last']['matched'] == 1 and st['files'] == [{'path': 'young.mp4', 'size': 3}]
     with pytest.raises(ValueError):
         r.run_now(delete=False, days=0)
     assert r.status()['running'] is False                    # a bad request must not leave the flag set

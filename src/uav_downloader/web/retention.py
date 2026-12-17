@@ -56,6 +56,7 @@ class Retention:
         self._running = False
         self._cfg = {'enabled': False, 'days': DEFAULT_DAYS}
         self._last: dict = {}
+        self._last_files: list[dict] = []   # file list of the latest preview (memory only)
         try:
             data = json.loads(self.path.read_text(encoding='utf-8'))
             if isinstance(data, dict):
@@ -91,8 +92,9 @@ class Retention:
 
     def status(self) -> dict:
         with self._lock:
+            files = list(self._last_files) if self._last.get('mode') == 'preview' else []
             return {**self._cfg, 'running': self._running, 'last': dict(self._last),
-                    'remote': self._remote_base()}
+                    'files': files, 'remote': self._remote_base()}
 
     def update(self, data: dict) -> dict:
         if not isinstance(data, dict) or set(data) - {'enabled', 'days'}:
@@ -233,6 +235,7 @@ class Retention:
         with self._lock:
             self._running = False
             self._last = {k: v for k, v in res.items() if k != 'files'}
+            self._last_files = list(res['files'])
             try:
                 self._save_locked()
             except OSError:
@@ -248,10 +251,10 @@ class Retention:
         return res
 
     def run_now(self, *, delete: bool, days: int | None = None) -> dict:
+        """Start a preview or delete in the background (listing Drive can take minutes); poll
+        status() for the result. Preview files appear in status()['files'] once done."""
         claimed = self._claim(days)  # raises if already running / bad days; flag is ours from here
-        if not delete:
-            return self.scan(delete=False, claimed=claimed)
-        threading.Thread(target=self.scan, kwargs={'delete': True, 'claimed': claimed}, daemon=True,
+        threading.Thread(target=self.scan, kwargs={'delete': bool(delete), 'claimed': claimed}, daemon=True,
                          name='uav-retention-run').start()
         return {**self.status(), 'running': True}
 

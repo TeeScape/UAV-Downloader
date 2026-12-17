@@ -228,6 +228,7 @@ function renderRetention(r) {
   if ($("rt-run")) $("rt-run").disabled = !!r.running;
   if ($("rt-preview")) $("rt-preview").disabled = !!r.running;
 }
+let retentionWantList = false;
 function renderRetentionList(res) {
   const box = $("rt-list"); if (!box) return;
   box.textContent = "";
@@ -245,20 +246,25 @@ function renderRetentionList(res) {
 async function loadRetention() {
   clearTimeout(retentionTimer);
   if (!token || !$("rt-status")) return;
-  try { const r = await api("/api/retention"); renderRetention(r); if (r.running) retentionTimer = setTimeout(loadRetention, 2000); } catch (_) {}
+  try {
+    const r = await api("/api/retention"); renderRetention(r);
+    if (r.running) { retentionTimer = setTimeout(loadRetention, 2000); return; }
+    if (retentionWantList) { retentionWantList = false; renderRetentionList({files: r.files || [], matched: (r.last || {}).matched || 0}); }
+  } catch (_) {}
 }
 if ($("rt-save")) $("rt-save").onclick = async () => {
   try { notice(""); renderRetention(await api("/api/retention", {enabled: !!($("rt-enabled") && $("rt-enabled").checked), days: rtDays()})); notice("Retention saved", true); } catch (e) { notice(e.message); }
 };
 if ($("rt-preview")) $("rt-preview").onclick = async () => {
   $("rt-preview").disabled = true; if ($("rt-status")) $("rt-status").textContent = "Checking Google Drive…";
-  try { notice(""); const res = await api("/api/retention/run", {mode: "preview", days: rtDays()}); renderRetentionList(res); } catch (e) { notice(e.message); }
-  loadRetention();
+  if ($("rt-list")) $("rt-list").hidden = true;
+  try { notice(""); renderRetention(await api("/api/retention/run", {mode: "preview", days: rtDays()})); retentionWantList = true; retentionTimer = setTimeout(loadRetention, 1500); }
+  catch (e) { notice(e.message); loadRetention(); }
 };
 if ($("rt-run")) $("rt-run").onclick = async () => {
   const days = rtDays();
   if (!confirm("Delete local files older than " + days + " days that are verified on Google Drive? This cannot be undone on the server.")) return;
-  try { notice(""); renderRetention(await api("/api/retention/run", {mode: "delete", days})); if ($("rt-list")) $("rt-list").hidden = true; retentionTimer = setTimeout(loadRetention, 2000); } catch (e) { notice(e.message); }
+  try { notice(""); renderRetention(await api("/api/retention/run", {mode: "delete", days})); retentionWantList = false; if ($("rt-list")) $("rt-list").hidden = true; retentionTimer = setTimeout(loadRetention, 2000); } catch (e) { notice(e.message); }
 };
 function renderRapidgator(st) {
   const el = $("rg-status"); if (!el) return;
