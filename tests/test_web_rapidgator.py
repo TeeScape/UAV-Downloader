@@ -94,14 +94,14 @@ def test_download_resume_and_token_refresh(tmp_path):
     store.update({'login': 'a@b.c', 'password': 'pw'})
     root = tmp_path / 'dl'
     (root / 'Rapidgator').mkdir(parents=True)
-    (root / 'Rapidgator' / 'My Video.mp4.part').write_bytes(BODY[:1000])   # partial from earlier run
+    (root / 'Rapidgator' / f'.{FID}.My Video.mp4.part').write_bytes(BODY[:1000])   # partial from earlier run
     api.expire_once = True
     events = []
     job = {'url': URL, 'speed_limit_mib': 0}
     ok = rg.run_download(job, root, threading.Event(), lambda *a: events.append(a), store=store, opener=opener)
     assert ok
     out = root / 'Rapidgator' / 'My Video.mp4'
-    assert out.read_bytes() == BODY and not (root / 'Rapidgator' / 'My Video.mp4.part').exists()
+    assert out.read_bytes() == BODY and not (root / 'Rapidgator' / f'.{FID}.My Video.mp4.part').exists()
     assert ('Rapidgator/My Video.mp4' in [e[3][7:] for e in events if str(e[3]).startswith('output:')])
     assert api.calls.count('user/login') == 2       # initial + refresh after 401
     assert job['_rg_output'] == str(out)
@@ -119,3 +119,16 @@ def test_safe_filename():
     name = rg.safe_filename('../../etc/passwd', 'x')
     assert '/' not in name and '..' not in name and name.endswith('etc_passwd')
     assert rg.safe_filename('', 'fid') == 'fid'
+
+
+def test_same_name_partial_of_other_file_is_not_spliced(tmp_path):
+    api = FakeAPI()
+    store = rg.RapidgatorStore(tmp_path / 'st', http_json=api)
+    store.update({'login': 'a@b.c', 'password': 'pw'})
+    root = tmp_path / 'dl'
+    (root / 'Rapidgator').mkdir(parents=True)
+    # A leftover partial of a different upload that had the same name.
+    (root / 'Rapidgator' / 'My Video.mp4.part').write_bytes(b'X' * 1000)
+    job = {'url': URL, 'speed_limit_mib': 0}
+    assert rg.run_download(job, root, threading.Event(), lambda *a: None, store=store, opener=opener)
+    assert (root / 'Rapidgator' / 'My Video.mp4').read_bytes() == BODY

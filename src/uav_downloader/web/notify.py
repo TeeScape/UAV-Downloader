@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import socket
 import threading
 from typing import Any
 from urllib.parse import urlsplit
@@ -26,14 +27,33 @@ def _validate_https_url(url: str) -> str:
         raise ValueError('Webhook URL must start with https://')
     if host in {'localhost', 'localhost.localdomain', '0.0.0.0'} or host.endswith('.local'):
         raise ValueError('Webhook URL cannot target localhost')
-    try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
-            raise ValueError('Webhook URL cannot target private or local IP addresses')
-    except ValueError as exc:
-        if 'private or local' in str(exc):
-            raise
+    if host.endswith('.localhost') or host.rstrip('.') in {'localhost', 'localhost.localdomain'}:
+        raise ValueError('Webhook URL cannot target localhost')
+    _check_public_host(host, resolve_errors_ok=True)
     return text
+
+
+def _check_public_host(host: str, *, resolve_errors_ok: bool) -> None:
+    """Reject hosts whose addresses are not public, after resolving the name.
+
+    Resolving catches '127.1', '2130706433', '0x7f000001' and DNS names that
+    point at private ranges, which a literal ipaddress parse lets through.
+    """
+    try:
+        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        if resolve_errors_ok:
+            return  # cannot tell now; checked again right before sending
+        raise ValueError('Webhook host cannot be resolved')
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0].split('%', 1)[0])
+        except ValueError:
+            raise ValueError('Webhook URL cannot target private or local IP addresses')
+        if getattr(ip, 'ipv4_mapped', None):
+            ip = ip.ipv4_mapped
+        if not ip.is_global:
+            raise ValueError('Webhook URL cannot target private or local IP addresses')
 
 
 class WebhookNotifier:
@@ -173,6 +193,7 @@ class WebhookNotifier:
 
 
 def _post_json(url: str, payload: dict[str, Any], timeout: float = 10.0) -> None:
+    _check_public_host((urlsplit(url).hostname or '').lower(), resolve_errors_ok=False)
     raw = json.dumps(payload).encode('utf-8')
     req = urllib.request.Request(
         url,

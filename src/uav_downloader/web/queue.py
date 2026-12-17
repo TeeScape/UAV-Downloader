@@ -206,6 +206,16 @@ def validate_job(raw):
             'start_at': float(start_at)}
 
 
+# Set by the web server: returns a context manager that applies the web UI's
+# translator (and ASR) settings around generate_subtitles.
+SUBTITLE_SCOPE = None
+
+
+def _subtitle_scope():
+    from contextlib import nullcontext
+    return SUBTITLE_SCOPE() if SUBTITLE_SCOPE is not None else nullcontext()
+
+
 def run_download(job, root, cancel, progress):
     """Use the existing adapters, TLS sharing, cancellation and I/O safeguards."""
     from . import rapidgator as _rg
@@ -216,10 +226,11 @@ def run_download(job, root, cancel, progress):
                 and Path(out).suffix.lower() in _rg.VIDEO_EXTS):
             from uav_downloader.subtitles import engine as subtitle_engine
             progress(0, 100, 0, 'subtitle')
-            subtitle_engine.generate_subtitles(
-                out, mode=job['subtitle_mode'],
-                progress_callback=lambda _stage, pct: progress(0 if pct is None else pct, 100, 0, 'subtitle'),
-                cancel_check=cancel.is_set)
+            with _subtitle_scope():
+                subtitle_engine.generate_subtitles(
+                    out, mode=job['subtitle_mode'],
+                    progress_callback=lambda _stage, pct: progress(0 if pct is None else pct, 100, 0, 'subtitle'),
+                    cancel_check=cancel.is_set)
         return ok
     from uav_downloader.sites import base
     base.speed_limiter.set_limit(job['speed_limit_mib'])
@@ -266,14 +277,15 @@ def run_download(job, root, cancel, progress):
             from uav_downloader.subtitles import engine as subtitle_engine
             video_path = site._get_video_savename()
             progress(0, 100, 0, 'subtitle')
-            subtitle_engine.generate_subtitles(
-                video_path,
-                mode=subtitle_mode,
-                progress_callback=lambda _stage, pct: progress(
-                    0 if pct is None else pct, 100, 0, 'subtitle'),
-                cancel_check=cancel.is_set,
-                source_subtitle_evidence=site.source_subtitle_evidence(),
-            )
+            with _subtitle_scope():
+                subtitle_engine.generate_subtitles(
+                    video_path,
+                    mode=subtitle_mode,
+                    progress_callback=lambda _stage, pct: progress(
+                        0 if pct is None else pct, 100, 0, 'subtitle'),
+                    cancel_check=cancel.is_set,
+                    source_subtitle_evidence=site.source_subtitle_evidence(),
+                )
         return ok
     finally:
         finished.set()

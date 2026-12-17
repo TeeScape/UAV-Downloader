@@ -464,7 +464,7 @@ def _parse_response(
         envelope = _read_response_json(response, provider, cancel_check)
         if not isinstance(envelope, dict) or envelope.get('error'):
             raise KeyError('provider error')
-        if provider in ('openai', 'openai-compatible'):
+        if provider in ('openai', 'groq', 'openai-compatible'):
             choice = envelope['choices'][0]
             finish_reason = choice.get('finish_reason')
             message = choice['message']

@@ -270,10 +270,17 @@ class PikPakPullRunner(PausableRunner):
     def _worker(self, first_item: dict[str, Any]) -> None:
         current: dict[str, Any] | None = first_item
         while current is not None:
-            self._download_one(current)
+            try:
+                self._download_one(current)
+            except Exception as exc:  # never let the worker die with status 'running'
+                with self._lock:
+                    self._state['status'] = 'failed'
+                    self._state['stage'] = 'failed'
+                    self._state['error'] = f'Internal error ({type(exc).__name__})'
             with self._lock:
                 if self._queue and not self._paused:
                     nxt = self._queue.pop(0)
+                    self._cancelled.clear()  # a cancel of the previous item must not leak
                     self._state = {
                         'status': 'running',
                         'id': nxt['id'],
@@ -427,8 +434,16 @@ class PikPakPullRunner(PausableRunner):
                     delete_after_export=del_after,
                 )
             else:
+                export_now = True
                 if sub_mode != 'none' and self._subtitle_runner is not None:
-                    self._subtitle_runner.start(rel_path, sub_mode)
+                    on_done = None
+                    if enh_preset == 'none' and exp_dest != 'none' and self._export_runner is not None:
+                        def on_done(r=rel_path, d=exp_dest, f=exp_folder, da=del_after):
+                            self._export_runner.enqueue(
+                                r, d, remote_folder=f, include_subtitles=True, delete_after_export=da,
+                            )
+                    self._subtitle_runner.start(rel_path, sub_mode, on_done=on_done)
+                    export_now = on_done is None
                 if enh_preset != 'none' and self._enhance_runner is not None:
                     cb = None
                     if exp_dest != 'none' and self._export_runner is not None:
@@ -438,7 +453,7 @@ class PikPakPullRunner(PausableRunner):
                             )
                         cb = _export_cb
                     self._enhance_runner.enqueue(rel_path, enh_preset, preview=False, on_complete=cb)
-                elif exp_dest != 'none' and self._export_runner is not None:
+                elif export_now and exp_dest != 'none' and self._export_runner is not None:
                     self._export_runner.enqueue(
                         rel_path, exp_dest, remote_folder=exp_folder,
                         include_subtitles=True, delete_after_export=del_after,

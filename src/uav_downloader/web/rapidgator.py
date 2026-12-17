@@ -243,38 +243,44 @@ def run_download(job: dict, root: Path, cancel: threading.Event, progress,
         progress(100, 100, 0, 'output:' + final.relative_to(Path(root).resolve()).as_posix())
         job['_rg_output'] = str(final)
         return True
-    part = dest_dir / (name + '.part')
+    if final.exists():
+        # A different file already has this name: never overwrite it.
+        final = dest_dir / f'{Path(name).stem}_{file_id}{Path(name).suffix}'
+    # Key the partial file by file id, so a same-name upload never resumes
+    # (splices) another file's bytes.
+    part = dest_dir / f'.{file_id}.{name}.part'
     have = part.stat().st_size if part.exists() else 0
     total = info['size']
     if total and have > total:
         part.unlink()
         have = 0
-    url = store.download_url(file_id)
-    limit = float(job.get('speed_limit_mib') or 0) * 1024 * 1024
-    with opener(url, have) as resp:
-        if have and getattr(resp, 'status', 200) != 206:
-            have = 0  # server ignored Range: restart cleanly
-        total = total or (have + int(resp.headers.get('Content-Length') or 0))
-        mode = 'ab' if have else 'wb'
-        started, done_at_start = time.monotonic(), have
-        last_tick = 0.0
-        with open(part, mode) as out:
-            while True:
-                if cancel.is_set():
-                    return False
-                chunk = resp.read(CHUNK)
-                if not chunk:
-                    break
-                out.write(chunk)
-                have += len(chunk)
-                now = time.monotonic()
-                elapsed = max(now - started, 1e-6)
-                speed = (have - done_at_start) / elapsed
-                if limit and speed > limit:
-                    time.sleep(min(1.0, (have - done_at_start) / limit - elapsed))
-                if now - last_tick >= 0.5:
-                    progress(have, total or have, speed, 'bytes')
-                    last_tick = now
+    if not (total and have == total):  # a complete .part only needs renaming
+        url = store.download_url(file_id)
+        limit = float(job.get('speed_limit_mib') or 0) * 1024 * 1024
+        with opener(url, have) as resp:
+            if have and getattr(resp, 'status', 200) != 206:
+                have = 0  # server ignored Range: restart cleanly
+            total = total or (have + int(resp.headers.get('Content-Length') or 0))
+            mode = 'ab' if have else 'wb'
+            started, done_at_start = time.monotonic(), have
+            last_tick = 0.0
+            with open(part, mode) as out:
+                while True:
+                    if cancel.is_set():
+                        return False
+                    chunk = resp.read(CHUNK)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    have += len(chunk)
+                    now = time.monotonic()
+                    elapsed = max(now - started, 1e-6)
+                    speed = (have - done_at_start) / elapsed
+                    if limit and speed > limit:
+                        time.sleep(min(1.0, (have - done_at_start) / limit - elapsed))
+                    if now - last_tick >= 0.5:
+                        progress(have, total or have, speed, 'bytes')
+                        last_tick = now
     if total and have != total:
         raise RapidgatorError(f'Incomplete download ({have} of {total} bytes); retry resumes')
     os.replace(part, final)

@@ -40,6 +40,7 @@ from . import metrics as metrics_mod
 from . import notify as notify_mod
 from . import pikpak as pikpak_mod
 from . import task_store as task_store_mod
+from . import queue as queue_mod
 from . import watch as watch_mod
 from . import healthcheck as health_mod
 from . import rapidgator as rapidgator_mod
@@ -113,6 +114,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
     task_store = task_store_mod.TaskStore(state_dir)
     groq_store = GroqSettingsStore(state_dir)
     translator_store = TranslationLlmStore(state_dir)
+    queue_mod.SUBTITLE_SCOPE = lambda: subtitle_engine._translation_profile_scope(
+        translator_store.build_profile(None))
     glossary_store = glossary_mod.GlossaryStore(state_dir)
     lib_tags = library_tags_mod.LibraryTags(state_dir)
     sub_search = subsearch_mod.SubtitleSearch(queue.root)

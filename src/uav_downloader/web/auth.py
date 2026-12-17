@@ -101,6 +101,7 @@ class AuthStore:
         self._updated_at = 0
         # Successful-verification cache: sha256(user\0password) -> expiry (monotonic).
         self._ok_cache: dict[bytes, float] = {}
+        self._cred_gen = 0  # bumped on every credential change
         # Failed attempts per client: client -> list of monotonic timestamps.
         self._failures: dict[str, list[float]] = {}
         if os.environ.get('UAV_WEB_RESET_AUTH', '').strip().lower() in {'1', 'true', 'yes', 'on'}:
@@ -185,9 +186,15 @@ class AuthStore:
                 return True
         if self._throttled(client):
             return False
+        with self._lock:
+            gen = self._cred_gen
         if not self.verify_basic(user, pwd):
             return False
         with self._lock:
+            if gen != self._cred_gen:
+                # Credentials changed while we hashed: do not cache (and do
+                # not accept) the result checked against the old hash.
+                return False
             if len(self._ok_cache) > 64:
                 self._ok_cache.clear()
             self._ok_cache[key] = now + self._CACHE_TTL
@@ -253,6 +260,7 @@ class AuthStore:
             self._updated_at = now
             self._has_file = True
             self._legacy_digest = None
+            self._cred_gen += 1
             self._ok_cache.clear()
             return self.status()
 

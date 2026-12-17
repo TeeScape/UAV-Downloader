@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -124,8 +125,8 @@ def parse_timestamp_seconds(value: Any) -> float:
     if value is None or value == '':
         return 0.0
     if isinstance(value, (int, float)):
-        if value < 0:
-            raise ValueError('Start time cannot be negative')
+        if isinstance(value, bool) or not math.isfinite(value) or value < 0:
+            raise ValueError('Invalid start time')
         return float(value)
     text = str(value).strip()
     if not text:
@@ -137,8 +138,8 @@ def parse_timestamp_seconds(value: Any) -> float:
         nums = [float(p) for p in parts]
     except ValueError as exc:
         raise ValueError('Invalid timestamp format (use SS, MM:SS, or HH:MM:SS)') from exc
-    if any(n < 0 for n in nums):
-        raise ValueError('Timestamp cannot be negative')
+    if any(n < 0 or not math.isfinite(n) for n in nums):
+        raise ValueError('Invalid timestamp')
     if len(nums) == 1:
         return nums[0]
     if len(nums) == 2:
@@ -841,10 +842,17 @@ class EnhanceRunner(PausableRunner):
         )
         while current is not None:
             video, rel_norm, preset, preview, opts, on_complete = current
-            self._run_one(video, rel_norm, preset, preview=preview, options=opts, on_complete=on_complete)
+            try:
+                self._run_one(video, rel_norm, preset, preview=preview, options=opts, on_complete=on_complete)
+            except Exception as exc:  # never let the worker die with status 'running'
+                with self._lock:
+                    self._state['status'] = 'failed'
+                    self._state['stage'] = 'failed'
+                    self._state['error'] = f'Internal error ({type(exc).__name__})'
             with self._lock:
                 if self._queue and not self._paused:
                     nxt = self._queue.pop(0)
+                    self._cancelled.clear()  # a cancel of the previous item must not leak
                     self._state = {
                         'status': 'running',
                         'path': nxt[1],
@@ -873,16 +881,26 @@ class EnhanceRunner(PausableRunner):
         if self._cancelled.is_set():
             raise ValueError('Cancelled by user')
         self._set_stage(stage, percent)
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             argv,
-            stdout=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
             text=True,
             errors='replace',
         )
+        with self._lock:
+            self._active_proc = proc  # so cancel() can terminate it
+        try:
+            _out, err = proc.communicate()
+        finally:
+            with self._lock:
+                if self._active_proc is proc:
+                    self._active_proc = None
+        if self._cancelled.is_set():
+            raise ValueError('Cancelled by user')
         if proc.returncode != 0:
-            raise ValueError(f'{label} failed: {(proc.stderr or "")[:200]}')
+            raise ValueError(f'{label} failed: {(err or "")[:200]}')
 
     def _run_lada(
         self,
@@ -1296,6 +1314,7 @@ class EnhanceRunner(PausableRunner):
         tmp_dir = Path(tempfile.mkdtemp(prefix='.enhance_', dir=str(video.parent)))
         lada_tmp = tmp_dir / 'lada_tmp'
         heavy_acquired = False
+        finished_ok = False
         try:
             from .metrics import acquire_heavy_lock
             if not acquire_heavy_lock(
@@ -1475,6 +1494,8 @@ class EnhanceRunner(PausableRunner):
                     'compare_split', 96, 'Before/After split',
                 )
 
+            if self._cancelled.is_set():
+                raise ValueError('Cancelled by user')
             _copy_matching_subtitles(video, out_path)
             rel_out = out_path.relative_to(self.root).as_posix()
             with self._lock:
@@ -1486,6 +1507,7 @@ class EnhanceRunner(PausableRunner):
                     'output': rel_out,
                     'finished_at': int(time.time()),
                 })
+            finished_ok = True
             if self._notifier and not callable(on_complete):
                 self._notifier.notify('completed', f'AI Enhance ({preset}) completed', rel_out)
             if self._history:
@@ -1498,6 +1520,12 @@ class EnhanceRunner(PausableRunner):
                     pass
         except Exception as exc:
             cancelled = self._cancelled.is_set()
+            # out_path was a fresh name for this run: drop the partial result.
+            try:
+                if not finished_ok and out_path.is_file():
+                    out_path.unlink()
+            except OSError:
+                pass
             with self._lock:
                 self._active_proc = None
                 self._state.update({

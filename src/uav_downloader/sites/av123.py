@@ -8,6 +8,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import threading
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
@@ -33,17 +34,29 @@ def _is_safe_public_https_url(url: str) -> bool:
     sp = urlsplit(str(url or '').strip())
     if sp.scheme != 'https' or not sp.hostname or sp.username or sp.password:
         return False
-    if sp.port not in (None, 443):
+    try:
+        if sp.port not in (None, 443):
+            return False
+    except ValueError:  # malformed port
         return False
     host = sp.hostname.lower().rstrip('.')
-    if host in {'localhost', '127.0.0.1', '::1'} or host.endswith('.local'):
+    if host in {'localhost', '127.0.0.1', '::1'} or host.endswith(('.local', '.localhost')):
         return False
+    # Resolve, so '127.1', '2130706433', '0x7f000001' and names pointing at
+    # private ranges are caught too. Unresolvable names fail later anyway.
     try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+        addrs = [i[4][0] for i in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)]
+    except (OSError, UnicodeError):
+        addrs = [host]
+    for addr in addrs:
+        try:
+            ip = ipaddress.ip_address(addr.split('%', 1)[0])
+        except ValueError:
+            continue
+        if getattr(ip, 'ipv4_mapped', None):
+            ip = ip.ipv4_mapped
+        if not ip.is_global:
             return False
-    except ValueError:
-        pass
     return True
 
 

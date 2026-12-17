@@ -186,7 +186,7 @@ def test_live_translation_progress_and_global_active_tasks(feat_web, monkeypatch
     vid.write_bytes(b"mp4")
     gate = threading.Event()
 
-    def fake_generate(video_path, mode="th", progress_callback=None, cancel_check=None):
+    def fake_generate(video_path, mode="th", progress_callback=None, cancel_check=None, asr_engine=None):
         if progress_callback:
             progress_callback("translate_th", 40)
         hook = getattr(subtitle_engine._translation_provider_state, "live_hook", None)
@@ -349,7 +349,7 @@ def test_task_store_persists_and_auto_resumes_subtitle_on_restart(tmp_path, monk
 
     resumed = threading.Event()
 
-    def fake_generate(video_path, mode="th", progress_callback=None, cancel_check=None):
+    def fake_generate(video_path, mode="th", progress_callback=None, cancel_check=None, asr_engine=None):
         out = Path(video_path).with_suffix(".th.srt")
         out.write_text("1\n00:00:00,000 --> 00:00:01,000\nต่อจากเดิม\n", encoding="utf-8")
         resumed.set()

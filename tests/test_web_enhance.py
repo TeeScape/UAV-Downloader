@@ -12,6 +12,35 @@ from uav_downloader.web import enhance as enhance_mod
 from uav_downloader.web.queue import QueueManager
 from uav_downloader.web.server import make_server
 
+
+def _patch_run(monkeypatch, fake_run):
+    """Fake one-shot ffmpeg steps, which run through a cancellable Popen."""
+    monkeypatch.setattr(enhance_mod.subprocess, "run", fake_run)
+    tool_popen = enhance_mod.subprocess.Popen
+
+    class _OneShot:
+        def __init__(self, cmd, **kw):
+            res = fake_run(cmd, **kw)
+            self.returncode = res.returncode
+            self._err = getattr(res, "stderr", "") or ""
+            self.stdout = None
+
+        def communicate(self):
+            return "", self._err
+
+        def terminate(self):
+            pass
+
+        def wait(self):
+            return self.returncode
+
+    def popen(cmd, **kw):
+        if "--output" in cmd or "-m" in cmd:  # lada / convertor tool stages
+            return tool_popen(cmd, **kw)
+        return _OneShot(cmd, **kw)
+
+    monkeypatch.setattr(enhance_mod.subprocess, "Popen", popen)
+
 TOKEN = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8"
 
 
@@ -96,7 +125,7 @@ def test_enhance_demosaic_hq_endpoint_and_subtitle_copy(tmp_path, monkeypatch):
         return FakeRunResult()
 
     monkeypatch.setattr(enhance_mod.subprocess, "Popen", FakePopen)
-    monkeypatch.setattr(enhance_mod.subprocess, "run", fake_run)
+    _patch_run(monkeypatch, fake_run)
 
     q = QueueManager(dl, st, runner=lambda *a: True, autostart=False)
     srv = make_server("127.0.0.1", 0, TOKEN, q)
@@ -185,7 +214,7 @@ def test_smart_scale_and_cinema_upscale_preview_with_gfpgan(tmp_path, monkeypatc
         return FakeRun()
 
     monkeypatch.setattr(enhance_mod.subprocess, "Popen", FakePopen)
-    monkeypatch.setattr(enhance_mod.subprocess, "run", fake_run)
+    _patch_run(monkeypatch, fake_run)
 
     q = QueueManager(dl, st, runner=lambda *a: True, autostart=False)
     srv = make_server("127.0.0.1", 0, TOKEN, q)
@@ -266,7 +295,7 @@ def test_demosaic_ultra_timestamp_clip_face_flag_and_compare_split(tmp_path, mon
         return FakeRunResult()
 
     monkeypatch.setattr(enhance_mod.subprocess, "Popen", FakeLadaPopen)
-    monkeypatch.setattr(enhance_mod.subprocess, "run", fake_run)
+    _patch_run(monkeypatch, fake_run)
 
     q = QueueManager(dl, st, runner=lambda *a: True, autostart=False)
     srv = make_server("127.0.0.1", 0, TOKEN, q)
@@ -366,7 +395,7 @@ def test_multi_segment_deinterlace_30fps_and_checkpoint_resume(tmp_path, monkeyp
         return FakeRun()
 
     monkeypatch.setattr(enhance_mod.subprocess, "Popen", FakeLada)
-    monkeypatch.setattr(enhance_mod.subprocess, "run", fake_run)
+    _patch_run(monkeypatch, fake_run)
 
     q = QueueManager(dl, st, runner=lambda *a: True, autostart=False)
     srv = make_server("127.0.0.1", 0, TOKEN, q)

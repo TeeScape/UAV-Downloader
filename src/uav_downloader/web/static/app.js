@@ -1,6 +1,6 @@
 "use strict";
 let token = "", authUser = "admin", activeAdminSec = "overview", timer = null, libTimer = null, ppTimer = null, sysTimer = null, activeTab = "downloads", busy = false;
-let lastView = null, session = 0, readSeq = 0, libData = null, editingSubPath = "", subEditorDirty = false, histData = [], wmDragging = false;
+let lastView = null, session = 0, readSeq = 0, libData = null, editingSubPath = "", subEditorDirty = false, histData = [], wmDragging = false, libPollRender = false;
 let fmPath = "", fmData = null, fmEditingPath = "";
 let ppPath = [{id:"", name:"PikPak"}], ppItems = [], ppNext = "", ppTask = {status:"idle"}, ppConvTask = {status:"idle"}, ppExpTask = {status:"idle"};
 const CONVERTOR_URL = "https://convertor.teerapol-k.com/";
@@ -699,7 +699,9 @@ function renderLibrary() {
   const validPaths = new Set((libData.videos || []).map(v => v.path));
   for (const p of Array.from(libSelected)) { if (!validPaths.has(p)) libSelected.delete(p); }
   const list = $("lib-list"), frag = document.createDocumentFragment();
-  if (wmDragging) { updateLibBatchBar(); return; }
+  // A progress poll must not rebuild an open Studio: that resets its
+  // presets, typed segments/trim times and open sections.
+  if (wmDragging || (libPollRender && openStudios.size)) { updateLibBatchBar(); return; }
   if (!filtered.length) {
     frag.append(node("p", libData.total_videos ? "No videos match your filter." : "No downloaded videos on the server yet.", "hint"));
     list.replaceChildren(frag);
@@ -1539,12 +1541,13 @@ if ($("lib-video") && $("lib-video").addEventListener) $("lib-video").addEventLi
   if (row) { row.classList.add("active"); if ($("lib-sub-follow") && $("lib-sub-follow").checked && !box.contains(document.activeElement)) row.scrollIntoView({block: "nearest"}); }
 });
 
-async function refreshLibrary() {
+async function refreshLibrary(fromPoll) {
   clearTimeout(libTimer);
   if (!token) return;
   try {
     libData = await api("/api/library");
-    renderLibrary();
+    libPollRender = fromPoll === true;
+    try { renderLibrary(); } finally { libPollRender = false; }
     if (
       ((libData.subtitle_task && libData.subtitle_task.status === "running")
         || (libData.enhance_task && libData.enhance_task.status === "running")
@@ -1552,7 +1555,7 @@ async function refreshLibrary() {
         || (libData.export_task && libData.export_task.status === "running"))
       && activeTab === "library"
     ) {
-      libTimer = setTimeout(refreshLibrary, 3000);
+      libTimer = setTimeout(() => refreshLibrary(true), 3000);
     }
   } catch (error) { notice(error.message); }
 }
@@ -2334,6 +2337,7 @@ if ($("cleanup-scan")) $("cleanup-scan").onclick = async () => {
   } catch (e) { notice(e.message); }
 };
 if ($("cleanup-run")) $("cleanup-run").onclick = async () => {
+  if (!confirm("Delete leftover temp files, partial downloads and de-mosaic checkpoints? Resuming those jobs will start from zero.")) return;
   try {
     const r = await api("/api/system/cleanup", {dry_run: false});
     const msg = "Cleaned " + (r.removed_count || 0) + " items, freed " + fmtBytes(r.freed_bytes || 0);

@@ -491,6 +491,19 @@ def _copy_sidecars(src_video: Path, dst_video: Path) -> None:
                     pass
 
 
+_LANG_TAG_RE = re.compile(r'[A-Za-z]{2,3}(?:-[A-Za-z]{2,4})?')
+
+
+def _is_own_subtitle(name: str, stem: str) -> bool:
+    """``stem.srt`` or ``stem.<lang>.srt`` -- not ``stem.demosaic-hq.th.srt``."""
+    base, ext = os.path.splitext(name)
+    if ext.lower() not in SUBTITLE_EXTENSIONS:
+        return False
+    if base == stem:
+        return True
+    return base.startswith(stem + '.') and bool(_LANG_TAG_RE.fullmatch(base[len(stem) + 1:]))
+
+
 def _collect_export_files(video_path: Path, include_subtitles: bool) -> list[Path]:
     files = [video_path]
     if include_subtitles and video_path.parent.is_dir():
@@ -499,7 +512,7 @@ def _collect_export_files(video_path: Path, include_subtitles: bool) -> list[Pat
             if (
                 entry.is_file()
                 and entry.suffix.lower() in SUBTITLE_EXTENSIONS
-                and entry.name.startswith(stem + '.')
+                and _is_own_subtitle(entry.name, stem)
             ):
                 files.append(entry)
     return files
@@ -713,10 +726,17 @@ class CloudExportRunner(PausableRunner):
     def _worker(self, first_item: dict[str, Any]) -> None:
         current: dict[str, Any] | None = first_item
         while current is not None:
-            self._run_one(current)
+            try:
+                self._run_one(current)
+            except Exception as exc:  # never let the worker die with status 'running'
+                with self._lock:
+                    self._state['status'] = 'failed'
+                    self._state['stage'] = 'failed'
+                    self._state['error'] = f'Internal error ({type(exc).__name__})'
             with self._lock:
                 if self._queue and not self._paused:
                     nxt = self._queue.pop(0)
+                    self._cancelled.clear()  # a cancel of the previous item must not leak
                     self._state = {
                         'status': 'running',
                         'path': nxt['rel_path'],
@@ -788,7 +808,15 @@ class CloudExportRunner(PausableRunner):
                     uploaded_to.append(f'GDrive:{folder_path}')
             cleaned = False
             if item.get('delete_after_export'):
-                for fpath in files:
+                video_path = files[0]
+                # Another video with the same stem (x.mkv beside x.mp4) still
+                # uses these subtitles: only remove the exported video then.
+                shared = any(
+                    e != video_path and e.stem == video_path.stem and e.is_file()
+                    and e.suffix.lower() in VIDEO_EXTENSIONS
+                    for e in video_path.parent.iterdir()
+                ) if video_path.parent.is_dir() else False
+                for fpath in (files[:1] if shared else files):
                     try:
                         if fpath.is_file():
                             fpath.unlink()
@@ -965,10 +993,17 @@ class ConvertRunner(PausableRunner):
     def _worker(self, first_item: dict[str, Any]) -> None:
         current: dict[str, Any] | None = first_item
         while current is not None:
-            self._run_one(current)
+            try:
+                self._run_one(current)
+            except Exception as exc:  # never let the worker die with status 'running'
+                with self._lock:
+                    self._state['status'] = 'failed'
+                    self._state['stage'] = 'failed'
+                    self._state['error'] = f'Internal error ({type(exc).__name__})'
             with self._lock:
                 if self._queue and not self._paused:
                     nxt = self._queue.pop(0)
+                    self._cancelled.clear()  # a cancel of the previous item must not leak
                     self._state = {
                         'status': 'running',
                         'path': nxt['rel_path'],
@@ -1113,9 +1148,17 @@ class ConvertRunner(PausableRunner):
                 out_sz = out_path.stat().st_size if out_path.is_file() else 0
                 self._history.record('convert', 'completed', rel_out, detail=f'{preset} ({strategy})', size=out_sz)
 
+            export_now = True
             if then_sub and then_sub != 'none' and self._subtitle_runner is not None:
+                on_done = None
+                if (not then_enh or then_enh == 'none') and export_dest != 'none' and self._export_runner is not None:
+                    def on_done(r=rel_out, d=export_dest, f=export_folder, da=del_after):
+                        self._export_runner.enqueue(
+                            r, d, remote_folder=f, include_subtitles=True, delete_after_export=da,
+                        )
                 try:
-                    self._subtitle_runner.start(rel_out, then_sub)
+                    self._subtitle_runner.start(rel_out, then_sub, on_done=on_done)
+                    export_now = on_done is None
                 except Exception:
                     pass
 
@@ -1131,7 +1174,7 @@ class ConvertRunner(PausableRunner):
                     self._enhance_runner.enqueue(rel_out, then_enh, preview=False, on_complete=cb)
                 except Exception:
                     pass
-            elif export_dest != 'none' and self._export_runner is not None:
+            elif export_now and export_dest != 'none' and self._export_runner is not None:
                 try:
                     self._export_runner.enqueue(
                         rel_out, export_dest, remote_folder=export_folder,

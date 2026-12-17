@@ -17,6 +17,7 @@ _DISK_ALERT_COOLDOWN_S = 6 * 3600
 _TEMP_DIR_PREFIXES = ('.enhance_', '.uav_tmp_')
 _TEMP_FILE_PREFIXES = ('.conv_', '.uav_burn_')
 _TEMP_FILE_SUFFIXES = ('.part', '.ytdl', '.tmp')
+_TEMP_MIN_AGE_S = 15 * 60
 
 
 def acquire_heavy_lock(lock: threading.Lock | None, cancelled: threading.Event, on_wait=None) -> bool:
@@ -232,9 +233,14 @@ def scan_temp_artifacts(download_root: Path) -> dict:
                 continue
             if fn.startswith(_TEMP_FILE_PREFIXES) or fn.lower().endswith(_TEMP_FILE_SUFFIXES):
                 try:
-                    sz = fp.stat().st_size
+                    st = fp.stat()
                 except OSError:
-                    sz = 0
+                    continue
+                # Something is still writing it (a browser upload streams into
+                # .upload.*.tmp with no runner): leave recently touched files.
+                if time.time() - st.st_mtime < _TEMP_MIN_AGE_S:
+                    continue
+                sz = st.st_size
                 total_bytes += sz
                 items.append({
                     'path': fp.relative_to(root).as_posix(),

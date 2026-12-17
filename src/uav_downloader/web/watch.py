@@ -440,6 +440,9 @@ class WatchManager:
                     if identity in self._running:
                         continue
                     self._running.add(identity)
-                self._check_safe(identity)
+                try:
+                    self._check_safe(identity)
+                except Exception:  # one bad watch (or a removed one) must not stop polling
+                    pass
             self._wake.wait(TICK_SECONDS)
             self._wake.clear()

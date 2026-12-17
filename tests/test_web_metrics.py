@@ -1,3 +1,5 @@
+import time
+import os
 import http.client
 import json
 import threading
@@ -61,6 +63,10 @@ def test_temp_cleanup_endpoint_scans_and_cleans_safely(tmp_path):
     part.write_bytes(b"partdata")
     real_vid = dl / "Actress" / "VIDEO.mp4"
     real_vid.write_bytes(b"keep-me")
+    old = time.time() - 3600  # temp files touched recently are left alone
+    os.utime(part, (old, old))
+    live = dl / "Actress" / ".upload.abc.tmp"  # an in-flight upload
+    live.write_bytes(b"uploading")
 
     q = QueueManager(dl, st, runner=lambda *a: True, autostart=False)
     srv = make_server("127.0.0.1", 0, TOKEN, q)
@@ -97,6 +103,7 @@ def test_temp_cleanup_endpoint_scans_and_cleans_safely(tmp_path):
         assert not ckpt.exists()
         assert not part.exists()
         assert real_vid.is_file()
+        assert live.is_file()
     finally:
         srv.shutdown()
         srv.server_close()

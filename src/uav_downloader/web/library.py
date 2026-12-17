@@ -697,7 +697,8 @@ class TranslationLlmStore:
                 m = str(groq_model).strip()
                 if not m or len(m) > 120:
                     raise ValueError('Invalid Groq model')
-                current['groq_model'] = m
+                current['groq_llm_model'] = m
+                current.pop('groq_model', None)
             self._path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._path.with_suffix('.tmp')
             tmp.write_text(json.dumps(current, ensure_ascii=True, indent=2) + '\n', encoding='utf-8')
@@ -718,7 +719,7 @@ class TranslationLlmStore:
             'openai_configured': bool(openai_key),
             'openai_masked_key': _mask_secret(openai_key),
             'openai_model': str(data.get('openai_model') or 'gpt-4o-mini'),
-            'groq_llm_model': str(data.get('groq_llm_model') or 'llama-3.3-70b-versatile'),
+            'groq_llm_model': str(data.get('groq_llm_model') or data.get('groq_model') or 'llama-3.3-70b-versatile'),
         }
 
     def build_profile(self, override_provider: str | None = None):
@@ -752,7 +753,7 @@ class TranslationLlmStore:
             raise subtitle_engine.SubtitleError(
                 'Groq API key is not configured. Save your gsk_... key in Groq settings.'
             )
-        model = str(data.get('groq_llm_model') or 'llama-3.3-70b-versatile')
+        model = str(data.get('groq_llm_model') or data.get('groq_model') or 'llama-3.3-70b-versatile')
         return TranslationSettings(
             provider='groq',
             base_url='https://api.groq.com/openai/v1',
@@ -774,6 +775,9 @@ class LibrarySubtitleRunner(PausableRunner):
         self._lock = threading.RLock()
         self._state: dict = {'status': 'idle', 'queued': 0}
         self._queue: list[tuple[Path, str, str, str, str]] = []
+        # rel_path -> callbacks to run once that video's subtitle job ends
+        # (pipeline steps such as cloud export that need the .srt first).
+        self._after_done: dict[str, list] = {}
         self._cancel = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -800,6 +804,7 @@ class LibrarySubtitleRunner(PausableRunner):
     def cancel(self) -> dict:
         with self._lock:
             self._queue.clear()
+            self._after_done.clear()  # cancelled pipelines do not export/delete
             self._cancel.set()
             if self._state.get('status') == 'running':
                 self._state['stage'] = 'cancelling'
@@ -812,7 +817,34 @@ class LibrarySubtitleRunner(PausableRunner):
             snap['queued'] = len(self._queue)
             return snap
 
-    def start(self, rel_path: str, mode: str, asr_engine: str = 'auto', translator: str = 'auto') -> dict:
+    def start(self, rel_path: str, mode: str, asr_engine: str = 'auto', translator: str = 'auto',
+              on_done=None) -> dict:
+        if not callable(on_done):
+            return self._start(rel_path, mode, asr_engine, translator)
+        rel_norm = resolve_safe_path(self.root, rel_path, must_exist=True).relative_to(self.root).as_posix()
+        with self._lock:  # register first so a fast job cannot finish before it
+            self._after_done.setdefault(rel_norm, []).append(on_done)
+        try:
+            return self._start(rel_path, mode, asr_engine, translator)
+        except Exception:
+            with self._lock:
+                cbs = self._after_done.get(rel_norm, [])
+                if on_done in cbs:
+                    cbs.remove(on_done)
+                if not cbs:
+                    self._after_done.pop(rel_norm, None)
+            raise
+
+    def _run_after_done(self, rel_norm: str) -> None:
+        with self._lock:
+            callbacks = self._after_done.pop(rel_norm, [])
+        for cb in callbacks:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def _start(self, rel_path: str, mode: str, asr_engine: str = 'auto', translator: str = 'auto') -> dict:
         if mode not in {'th', 'ja', 'en', 'zh', 'all'}:
             raise ValueError('Unsupported subtitle language')
         engine_choice = str(asr_engine or 'auto').strip().lower()
@@ -873,10 +905,18 @@ class LibrarySubtitleRunner(PausableRunner):
         current: tuple[Path, str, str, str, str] | None = (first_video, first_rel, first_mode, first_engine, first_tx)
         while current is not None:
             video, rel_norm, mode, engine_choice, tx_choice = current
-            self._run_one(video, rel_norm, mode, engine_choice, tx_choice)
+            try:
+                self._run_one(video, rel_norm, mode, engine_choice, tx_choice)
+            except Exception as exc:  # never let the worker die with status 'running'
+                with self._lock:
+                    self._state['status'] = 'failed'
+                    self._state['stage'] = 'failed'
+                    self._state['error'] = f'Internal error ({type(exc).__name__})'
+            self._run_after_done(rel_norm)
             with self._lock:
                 if self._queue and not self._paused:
                     next_item = self._queue.pop(0)
+                    self._cancel.clear()  # a cancel of the previous item must not leak
                     self._state = {
                         'status': 'running',
                         'path': next_item[1],
@@ -926,6 +966,8 @@ class LibrarySubtitleRunner(PausableRunner):
                     mode=mode,
                     progress_callback=on_progress,
                     cancel_check=self._cancel.is_set,
+                    # pass it explicitly: generate_subtitles opens its own ASR scope
+                    asr_engine=None if asr_engine == 'auto' else asr_engine,
                 )
             with self._lock:
                 self._state.update({
