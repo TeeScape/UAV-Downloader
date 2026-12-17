@@ -50,6 +50,7 @@ from . import glossary_store as glossary_mod
 from . import library_tags as library_tags_mod
 from . import subsearch as subsearch_mod
 from . import tasks as tasks_mod
+from . import routes_files
 from .ui import HTML, CSS, JS, FAVICON_SVG
 
 MAX_BODY = 256 * 1024
@@ -303,6 +304,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
             **translator_store.status(),
         }
         return payload
+
+    route_ctx = routes_files.RouteContext(root=queue.root, pikpak_runner=pikpak_runner)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.0'
@@ -753,6 +756,10 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                 data = json.loads(raw.decode('utf-8'))
                 if not isinstance(data, dict):
                     raise ValueError('Expected an object')
+                split_route = routes_files.POST_ROUTES.get(self.path)
+                if split_route is not None:
+                    split_route(self, data, route_ctx)
+                    return
                 if self.path == '/api/queue':
                     if set(data) != {'jobs'}:
                         raise ValueError('Expected only jobs')
@@ -1147,74 +1154,6 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         )
                     self._send(200, res)
                     return
-                elif self.path == '/api/files/ls':
-                    if not set(data) <= {'path', 'show_hidden'}:
-                        raise ValueError('Expected optional path and show_hidden')
-                    listing = filemanager_mod.list_dir(
-                        queue.root,
-                        str(data.get('path') or ''),
-                        show_hidden=bool(data.get('show_hidden', False)),
-                    )
-                    self._send(200, listing)
-                    return
-                elif self.path == '/api/files/mkdir':
-                    if not set(data) <= {'path', 'name'} or 'name' not in data:
-                        raise ValueError('Expected name and optional parent path')
-                    if not isinstance(data['name'], str):
-                        raise ValueError('Invalid folder name')
-                    created = filemanager_mod.make_dir(
-                        queue.root,
-                        str(data.get('path') or ''),
-                        data['name'],
-                    )
-                    self._send(201, {
-                        'created': created,
-                        'listing': filemanager_mod.list_dir(queue.root, str(data.get('path') or '')),
-                    })
-                    return
-                elif self.path == '/api/files/rename':
-                    if not set(data) <= {'path', 'new_name', 'dest_dir'} or 'path' not in data:
-                        raise ValueError('Expected path and new_name or dest_dir')
-                    if not isinstance(data['path'], str):
-                        raise ValueError('Invalid path')
-                    if data.get('new_name') is not None and not isinstance(data['new_name'], str):
-                        raise ValueError('Invalid new_name')
-                    if data.get('dest_dir') is not None and not isinstance(data['dest_dir'], str):
-                        raise ValueError('Invalid dest_dir')
-                    moved = filemanager_mod.rename_or_move(
-                        queue.root,
-                        data['path'],
-                        new_name=data.get('new_name'),
-                        dest_dir=data.get('dest_dir'),
-                    )
-                    self._send(200, {'moved': moved})
-                    return
-                elif self.path == '/api/files/delete':
-                    if set(data) != {'path'} or not isinstance(data['path'], str):
-                        raise ValueError('Expected only path')
-                    deleted = filemanager_mod.delete_entry(queue.root, data['path'])
-                    self._send(200, deleted)
-                    return
-                elif self.path == '/api/files/read':
-                    if set(data) != {'path'} or not isinstance(data['path'], str):
-                        raise ValueError('Expected only path')
-                    self._send(200, filemanager_mod.read_text_file(queue.root, data['path']))
-                    return
-                elif self.path == '/api/files/save':
-                    if set(data) != {'path', 'content'}:
-                        raise ValueError('Expected path and content')
-                    if not isinstance(data['path'], str) or not isinstance(data['content'], str):
-                        raise ValueError('Invalid path or content')
-                    self._send(200, filemanager_mod.save_text_file(queue.root, data['path'], data['content']))
-                    return
-                elif self.path == '/api/files/download':
-                    if set(data) != {'path'} or not isinstance(data['path'], str):
-                        raise ValueError('Expected only path')
-                    target = filemanager_mod.resolve_entry(queue.root, data['path'], must_exist=True, allow_root=False)
-                    if not target.is_file():
-                        raise ValueError('Only regular files can be downloaded')
-                    self._send_file(target)
-                    return
                 elif self.path == '/api/library/move':
                     if not set(data) <= {'path', 'folder', 'name'} or 'path' not in data:
                         raise ValueError('Expected path and optional folder/name')
@@ -1240,38 +1179,6 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                     if target.suffix.lower() not in (VIDEO_EXTENSIONS | SUBTITLE_EXTENSIONS):
                         raise ValueError('File type cannot be downloaded')
                     self._send_file(target)
-                    return
-                elif self.path == '/api/pikpak/ls':
-                    if not set(data) <= {'folder', 'token'}:
-                        raise ValueError('Expected optional folder and token')
-                    listing = pikpak_mod.list_folder(
-                        str(data.get('folder') or ''),
-                        str(data.get('token') or ''),
-                    )
-                    self._send(200, listing)
-                    return
-                elif self.path == '/api/pikpak/pull':
-                    allowed_keys = {
-                        'id', 'folder', 'subtitle_mode',
-                        'convert_preset', 'enhance_preset',
-                        'export_dest', 'export_folder', 'delete_source',
-                        'delete_after_export', 'direct_gdrive',
-                    }
-                    if not set(data) <= allowed_keys or 'id' not in data:
-                        raise ValueError('Expected id and optional pull pipeline settings')
-                    task = pikpak_runner.enqueue(
-                        str(data['id']),
-                        folder=str(data.get('folder') or ''),
-                        subtitle_mode=str(data.get('subtitle_mode') or 'th'),
-                        convert_preset=str(data.get('convert_preset') or 'none'),
-                        enhance_preset=str(data.get('enhance_preset') or 'none'),
-                        export_dest=str(data.get('export_dest') or 'none'),
-                        export_folder=str(data.get('export_folder') or ''),
-                        delete_source=bool(data.get('delete_source', False)),
-                        delete_after_export=bool(data.get('delete_after_export', False)),
-                        direct_gdrive=data.get('direct_gdrive') is True,
-                    )
-                    self._send(202, {'task': task})
                     return
                 else:
                     self._send(404, {'error': 'Not found'})

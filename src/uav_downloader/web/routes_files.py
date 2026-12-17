@@ -1,0 +1,122 @@
+"""POST /api/files/* and /api/pikpak/* routes, split out of server.py.
+
+Each handler takes (req, data, ctx): `req` is the request handler (for _send/_send_file),
+`data` the parsed JSON object, `ctx` a RouteContext. Errors are raised and mapped to HTTP
+statuses by server.py's do_POST, exactly as before.
+"""
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import filemanager as filemanager_mod
+from . import pikpak as pikpak_mod
+
+
+@dataclass(frozen=True)
+class RouteContext:
+    root: Path
+    pikpak_runner: object
+
+
+def _files_ls(req, data, ctx):
+    if not set(data) <= {'path', 'show_hidden'}:
+        raise ValueError('Expected optional path and show_hidden')
+    req._send(200, filemanager_mod.list_dir(
+        ctx.root, str(data.get('path') or ''), show_hidden=bool(data.get('show_hidden', False)),
+    ))
+
+
+def _files_mkdir(req, data, ctx):
+    if not set(data) <= {'path', 'name'} or 'name' not in data:
+        raise ValueError('Expected name and optional parent path')
+    if not isinstance(data['name'], str):
+        raise ValueError('Invalid folder name')
+    parent = str(data.get('path') or '')
+    created = filemanager_mod.make_dir(ctx.root, parent, data['name'])
+    req._send(201, {'created': created, 'listing': filemanager_mod.list_dir(ctx.root, parent)})
+
+
+def _files_rename(req, data, ctx):
+    if not set(data) <= {'path', 'new_name', 'dest_dir'} or 'path' not in data:
+        raise ValueError('Expected path and new_name or dest_dir')
+    if not isinstance(data['path'], str):
+        raise ValueError('Invalid path')
+    if data.get('new_name') is not None and not isinstance(data['new_name'], str):
+        raise ValueError('Invalid new_name')
+    if data.get('dest_dir') is not None and not isinstance(data['dest_dir'], str):
+        raise ValueError('Invalid dest_dir')
+    moved = filemanager_mod.rename_or_move(
+        ctx.root, data['path'], new_name=data.get('new_name'), dest_dir=data.get('dest_dir'),
+    )
+    req._send(200, {'moved': moved})
+
+
+def _only_path(data):
+    if set(data) != {'path'} or not isinstance(data['path'], str):
+        raise ValueError('Expected only path')
+    return data['path']
+
+
+def _files_delete(req, data, ctx):
+    req._send(200, filemanager_mod.delete_entry(ctx.root, _only_path(data)))
+
+
+def _files_read(req, data, ctx):
+    req._send(200, filemanager_mod.read_text_file(ctx.root, _only_path(data)))
+
+
+def _files_save(req, data, ctx):
+    if set(data) != {'path', 'content'}:
+        raise ValueError('Expected path and content')
+    if not isinstance(data['path'], str) or not isinstance(data['content'], str):
+        raise ValueError('Invalid path or content')
+    req._send(200, filemanager_mod.save_text_file(ctx.root, data['path'], data['content']))
+
+
+def _files_download(req, data, ctx):
+    target = filemanager_mod.resolve_entry(ctx.root, _only_path(data), must_exist=True, allow_root=False)
+    if not target.is_file():
+        raise ValueError('Only regular files can be downloaded')
+    req._send_file(target)
+
+
+def _pikpak_ls(req, data, ctx):
+    if not set(data) <= {'folder', 'token'}:
+        raise ValueError('Expected optional folder and token')
+    req._send(200, pikpak_mod.list_folder(str(data.get('folder') or ''), str(data.get('token') or '')))
+
+
+_PULL_KEYS = {
+    'id', 'folder', 'subtitle_mode', 'convert_preset', 'enhance_preset',
+    'export_dest', 'export_folder', 'delete_source', 'delete_after_export', 'direct_gdrive',
+}
+
+
+def _pikpak_pull(req, data, ctx):
+    if not set(data) <= _PULL_KEYS or 'id' not in data:
+        raise ValueError('Expected id and optional pull pipeline settings')
+    task = ctx.pikpak_runner.enqueue(
+        str(data['id']),
+        folder=str(data.get('folder') or ''),
+        subtitle_mode=str(data.get('subtitle_mode') or 'th'),
+        convert_preset=str(data.get('convert_preset') or 'none'),
+        enhance_preset=str(data.get('enhance_preset') or 'none'),
+        export_dest=str(data.get('export_dest') or 'none'),
+        export_folder=str(data.get('export_folder') or ''),
+        delete_source=bool(data.get('delete_source', False)),
+        delete_after_export=bool(data.get('delete_after_export', False)),
+        direct_gdrive=data.get('direct_gdrive') is True,
+    )
+    req._send(202, {'task': task})
+
+
+POST_ROUTES = {
+    '/api/files/ls': _files_ls,
+    '/api/files/mkdir': _files_mkdir,
+    '/api/files/rename': _files_rename,
+    '/api/files/delete': _files_delete,
+    '/api/files/read': _files_read,
+    '/api/files/save': _files_save,
+    '/api/files/download': _files_download,
+    '/api/pikpak/ls': _pikpak_ls,
+    '/api/pikpak/pull': _pikpak_pull,
+}
