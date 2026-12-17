@@ -50,6 +50,7 @@ from . import glossary_store as glossary_mod
 from . import library_tags as library_tags_mod
 from . import subsearch as subsearch_mod
 from . import tasks as tasks_mod
+from . import routes_admin
 from . import routes_files
 from .ui import HTML, CSS, JS, FAVICON_SVG
 
@@ -306,6 +307,10 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         return payload
 
     route_ctx = routes_files.RouteContext(root=queue.root, pikpak_runner=pikpak_runner)
+    admin_ctx = routes_admin.AdminContext(
+        task_board=task_board, watch_mgr=watch_mgr, retention=retention, state_bk=state_bk,
+        health=health, rg_store=rg_store, glossary_store=glossary_store,
+    )
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.0'
@@ -760,6 +765,10 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                 if split_route is not None:
                     split_route(self, data, route_ctx)
                     return
+                admin_route = routes_admin.POST_ROUTES.get(self.path)
+                if admin_route is not None:
+                    admin_route(self, data, admin_ctx)
+                    return
                 if self.path == '/api/queue':
                     if set(data) != {'jobs'}:
                         raise ValueError('Expected only jobs')
@@ -1038,25 +1047,6 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                     removed = history_log.clear()
                     self._send(200, {'cleared': removed, 'entries': [], 'total': 0})
                     return
-                elif self.path == '/api/tasks/action':
-                    if not isinstance(data, dict) or set(data) - {'kind', 'action', 'id', 'where'}:
-                        raise ValueError('Expected kind, action, id, where')
-                    kind, act = str(data.get('kind') or ''), str(data.get('action') or '')
-                    if act == 'remove':
-                        self._send(200, task_board.remove(kind, str(data.get('id') or '')))
-                    elif act == 'move':
-                        self._send(200, task_board.move(kind, str(data.get('id') or ''), str(data.get('where') or '')))
-                    elif act == 'clear':
-                        self._send(200, task_board.clear(kind))
-                    elif act == 'stop':
-                        self._send(200, task_board.stop(kind))
-                    elif act == 'pause':
-                        self._send(200, task_board.pause(kind))
-                    elif act == 'resume':
-                        self._send(200, task_board.resume(kind))
-                    else:
-                        raise ValueError('Unknown task action')
-                    return
                 elif self.path == '/api/library/subsearch':
                     if not set(data) <= {'q', 'lang'} or 'q' not in data:
                         raise ValueError('Expected q and optional lang')
@@ -1078,56 +1068,6 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                             raise ValueError('Only videos can be tagged')
                         rels.append(target.relative_to(queue.root.resolve()).as_posix())
                     self._send(200, lib_tags.update(rels, data.get('add'), data.get('remove')))
-                    return
-                elif self.path == '/api/subtitle/glossary':
-                    if 'entries' not in data or set(data) - {'entries', 'text'}:
-                        raise ValueError('Expected entries')
-                    self._send(200, glossary_store.replace(data['entries'], data.get('text')))
-                    return
-                elif self.path == '/api/retention':
-                    self._send(200, retention.update(data))
-                    return
-                elif self.path == '/api/retention/run':
-                    mode = data.get('mode')
-                    if mode not in ('preview', 'delete') or set(data) - {'mode', 'days'}:
-                        raise ValueError('Expected {mode: preview|delete, days?}')
-                    self._send(200 if mode == 'preview' else 202,
-                               retention.run_now(delete=mode == 'delete', days=data.get('days')))
-                    return
-                elif self.path == '/api/backup/state/run':
-                    if data:
-                        raise ValueError('Expected an empty object')
-                    self._send(202, state_bk.run_now())
-                    return
-                elif self.path == '/api/rapidgator':
-                    try:
-                        self._send(200, rg_store.update(data))
-                    except rapidgator_mod.RapidgatorError as exc:
-                        self._send(200, {**rg_store.status(), 'error': str(exc)})
-                    return
-                elif self.path == '/api/health/subtitles/run':
-                    if data:
-                        raise ValueError('Expected an empty object')
-                    self._send(202, health.run_now())
-                    return
-                elif self.path == '/api/watch/add':
-                    self._send(200, watch_mgr.add(data))
-                    return
-                elif self.path in {'/api/watch/remove', '/api/watch/check'}:
-                    if set(data) != {'id'} or not isinstance(data['id'], str):
-                        raise ValueError('Expected only id')
-                    fn = watch_mgr.remove if self.path == '/api/watch/remove' else watch_mgr.check_now
-                    self._send(200, fn(data['id']))
-                    return
-                elif self.path == '/api/watch/update':
-                    if set(data) != {'id', 'settings'} or not isinstance(data['id'], str):
-                        raise ValueError('Expected id and settings')
-                    self._send(200, watch_mgr.update(data['id'], data['settings']))
-                    return
-                elif self.path == '/api/watch/toggle':
-                    if set(data) != {'id', 'enabled'} or not isinstance(data['id'], str):
-                        raise ValueError('Expected id and enabled')
-                    self._send(200, watch_mgr.set_enabled(data['id'], data['enabled']))
                     return
                 elif self.path == '/api/system/cleanup':
                     if not set(data) <= {'dry_run'}:
