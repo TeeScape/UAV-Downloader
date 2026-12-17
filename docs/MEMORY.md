@@ -84,8 +84,10 @@
 - **Tasks tab** (`web/tasks.py` `TaskBoard`): one view over subtitle/convert/enhance/export/PikPak queues; Top/Up/Down/Remove by object id, Clear queue, Stop all. `GET /api/tasks`, `POST /api/tasks/action`. No pause yet. Deployed 23:41 (`a9a202e`).
 - **Library grid**: `code` (`video_code()`), cover next to video (copies fall back to original), `GET /api/cover/<12h key>/<hmac id>` for `<img>`; List/Grid toggle (localStorage), compact code search (`atid188`).
 
-## Open issue (2026-12-16 23:40)
-- Prod disk `/` 94% used (273/290 GB, 18 GB free); `downloads/` = 136 GB, of which `Actress ranking DEC 2026/` = 104 GB. Download queue `halted: true` with 5 MissAV jobs pending. Nothing deleted — user decides what to move to Drive/delete, then press "Disk checked — resume queue".
+## Disk cleanup (resolved 2026-12-17)
+- Was: prod `/` 94% (273/290 GB), `downloads/Actress ranking DEC 2026/` 104 GB, queue halted.
+- Moved that folder to `gdrive:converted/Actress ranking DEC 2026` with `rclone move` (transient unit `uav-drive-move`, `--min-age 10m`, excludes `uav-*/**` `*.part` `.*`; no `--delete-empty-src-dirs` so the downloader keeps using it). Run 1: 178.8 GiB, run 2: 27.0 GiB, 0 errors. Logs `/home/deploy/uav-downloader/drive-move-1.log` + `drive-move.log`.
+- Now: `/` **67% used (194/290 GB, 97 GB free)**; folder has 176 MB left (480 small/temp files). Queue kept downloading during the move.
 
 ## Backlog (planned 2026-12-16)
 - **Phase 1 — Ops:** extend Self-test to rclone/Drive token, PikPak login, Rapidgator token, Lada weights, ffmpeg · disk-growth forecast alert · daily `state/` backup to Drive (skip/encrypt secret files).
