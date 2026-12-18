@@ -86,6 +86,22 @@ def parse_123av_episodes(html_text: str) -> list[dict]:
     return episodes
 
 
+_MAX_STREAM_REDIRECTS = 5
+
+
+def _get_checked_redirects(scraper, url, headers):
+    """GET the embed stream API, following redirects by hand so every hop
+    passes the same public-HTTPS check as the first URL (no SSRF via 30x)."""
+    for _ in range(_MAX_STREAM_REDIRECTS + 1):
+        if not _is_safe_public_https_url(url):
+            raise ValueError('Embed stream API redirected to a non-public address')
+        resp = scraper.get(url, headers=headers, timeout=20, allow_redirects=False)
+        if resp.status_code not in (301, 302, 303, 307, 308):
+            return resp
+        url = urljoin(url, resp.headers.get('Location') or '')
+    raise ValueError('Embed stream API redirected too many times')
+
+
 def build_123av_stream_request(embed_url: str) -> tuple[str, dict[str, str], str]:
     """Build (stream_api_url, headers, poster_url) from a 123av embed player URL."""
     if not _is_safe_public_https_url(embed_url):
@@ -264,7 +280,7 @@ class Site123AV(M3U8Crawler):
                 stream_api, embed_headers, poster_url = build_123av_stream_request(ep['url'])
                 if poster_url and (not self._imageUrl or 'logo-square' in self._imageUrl):
                     self._imageUrl = poster_url
-                sresp = scraper.get(stream_api, headers=embed_headers, timeout=20)
+                sresp = _get_checked_redirects(scraper, stream_api, embed_headers)
                 if sresp.status_code != 200:
                     last_err = f'Embed stream API returned HTTP {sresp.status_code}'
                     continue

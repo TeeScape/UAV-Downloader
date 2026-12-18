@@ -29,7 +29,7 @@ BUSY_RETRY_SECONDS = 1800
 
 
 class Busy(ValueError):
-    """Background tasks are running or queued; nothing is deleted."""
+    """Background tasks are running or queued; deleting stops (nothing more is deleted)."""
 
 
 def _skip_dir(name: str) -> bool:
@@ -220,6 +220,12 @@ class Retention:
                     if len(res['files']) < PREVIEW_LIMIT:
                         res['files'].append({'path': rel, 'size': size})
                     if delete:
+                        # Drive listing is slow: a task may have started since the
+                        # check above and be reading this file. Stop deleting then.
+                        if self._is_busy is not None and self._is_busy():
+                            res['busy'] = True
+                            raise Busy('A task started during cleanup; stopped deleting. '
+                                       'Try again when idle')
                         try:
                             now = p.stat()
                             if now.st_size == size and abs(now.st_mtime - mtime) <= MTIME_TOLERANCE:
@@ -243,7 +249,8 @@ class Retention:
         if delete:
             gb = res['freed_bytes'] / 1073741824
             detail = res['error'] or f"{res['deleted']} files · {gb:.1f} GB freed · {res['not_on_drive']} not on Drive"
-            if self._history is not None and not res.get('busy'):
+            # A stop part-way (task started) still logs the files already deleted.
+            if self._history is not None and (not res.get('busy') or res['deleted']):
                 self._history.record('retention', 'failed' if res['error'] else 'completed',
                                      f'Retention ({days} d)', detail=detail)
             if self._notifier is not None and res['error'] and not res.get('busy'):

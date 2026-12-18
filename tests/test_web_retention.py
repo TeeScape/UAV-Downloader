@@ -174,3 +174,21 @@ def test_manual_run_cannot_double_start(env):
     r._running = True
     with pytest.raises(ValueError):
         r.run_now(delete=True)
+
+
+def test_task_starting_mid_cleanup_stops_deleting(env):
+    root, state = env
+    a, b = _file(root, 'a.mp4', 3), _file(root, 'b.mp4', 3)
+    fake = FakeRclone({'gdrive:converted': [{'Name': n, 'Size': 3, 'ModTime': _mt()} for n in ('a.mp4', 'b.mp4')]})
+    calls = iter([False, False, True])  # idle at start + first file, busy before second
+    logged = []
+
+    class H:
+        def record(self, *a, **k):
+            logged.append(a)
+
+    r = rt.Retention(state, root, run=fake, clock=lambda: NOW, autostart=False,
+                     is_busy=lambda: next(calls, True), history=H())
+    res = r.scan(delete=True)
+    assert res['busy'] and res['deleted'] == 1 and (a.exists() != b.exists())
+    assert logged  # the one deleted file is still logged

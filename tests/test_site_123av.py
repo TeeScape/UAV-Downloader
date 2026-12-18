@@ -128,3 +128,24 @@ def test_123av_ssrf_guard_escaped_quotes_and_blocked_status(monkeypatch):
     site = sites.create_site("https://123av.com/en/v/idpc-007-uncensored-leaked", silence=True)
     with pytest.raises(MirrorsBlockedError):
         site.get_url_infos()
+
+
+def test_stream_api_redirect_to_private_host_is_refused(monkeypatch):
+    from uav_downloader.sites import av123
+
+    class R:
+        def __init__(self, code, loc=''):
+            self.status_code, self.headers = code, {'Location': loc}
+
+    hops = []
+
+    class S:
+        def get(self, url, **kw):
+            hops.append(url)
+            assert kw.get('allow_redirects') is False
+            return R(302, 'https://127.0.0.1/admin')
+
+    monkeypatch.setattr(av123, '_is_safe_public_https_url', lambda u: '127.0.0.1' not in u)
+    with pytest.raises(ValueError, match='non-public'):
+        av123._get_checked_redirects(S(), 'https://cdn.example.com/stream', {})
+    assert hops == ['https://cdn.example.com/stream']
