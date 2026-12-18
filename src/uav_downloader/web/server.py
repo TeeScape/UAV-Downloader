@@ -45,6 +45,7 @@ from . import library_tags as library_tags_mod
 from . import subsearch as subsearch_mod
 from . import tasks as tasks_mod
 from . import routes_admin
+from . import routes_core
 from . import routes_files
 from . import routes_library
 from .ui import HTML, CSS, JS, FAVICON_SVG
@@ -310,6 +311,11 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         convert_runner=convert_runner, export_runner=export_runner, pikpak_runner=pikpak_runner,
         sub_search=sub_search, lib_tags=lib_tags, issue_frame_ticket=_issue_frame_ticket,
         issue_ticket=_issue_ticket, library_payload=_library_payload,
+    )
+    core_ctx = routes_core.CoreContext(
+        queue=queue, notifier=notifier, auth_store=auth_store, admin_runtime=admin_runtime,
+        history_log=history_log,
+        runners=(subtitle_runner, enhance_runner, convert_runner, export_runner, pikpak_runner),
     )
     admin_ctx = routes_admin.AdminContext(
         task_board=task_board, watch_mgr=watch_mgr, retention=retention, state_bk=state_bk,
@@ -777,94 +783,11 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                 if admin_route is not None:
                     admin_route(self, data, admin_ctx)
                     return
-                if self.path == '/api/queue':
-                    if set(data) != {'jobs'}:
-                        raise ValueError('Expected only jobs')
-                    added, duplicates = queue.add_checked(data['jobs'])
-                    self._send(201 if added else 200, {'jobs': added, 'duplicates': duplicates})
+                core_route = routes_core.POST_ROUTES.get(self.path)
+                if core_route is not None:
+                    core_route(self, data, core_ctx)
                     return
-                if self.path in {'/api/resume', '/api/clear', '/api/clear-failed'}:
-                    if data:
-                        raise ValueError('Expected an empty object')
-                    if self.path == '/api/resume':
-                        queue.resume()
-                    elif self.path == '/api/clear':
-                        queue.clear()
-                    else:
-                        queue.clear_failed()
-                elif self.path in {'/api/cancel', '/api/retry', '/api/remove', '/api/start-now'}:
-                    if set(data) != {'id'} or not isinstance(data['id'], str):
-                        raise ValueError('Expected only id')
-                    if self.path == '/api/cancel':
-                        queue.cancel(data['id'])
-                    elif self.path == '/api/retry':
-                        queue.retry(data['id'])
-                    elif self.path == '/api/start-now':
-                        queue.start_now(data['id'])
-                    else:
-                        queue.remove(data['id'])
-                elif self.path == '/api/notify/config':
-                    cfg = notifier.update(data)
-                    self._send(200, cfg)
-                    return
-                elif self.path == '/api/admin/credentials':
-                    allowed_cred = {'current_password', 'new_username', 'new_password'}
-                    if not set(data) <= allowed_cred or 'current_password' not in data:
-                        raise ValueError('Expected current_password and new_username/new_password')
-                    res = auth_store.update_credentials(
-                        current_password=data.get('current_password', ''),
-                        new_username=data.get('new_username'),
-                        new_password=data.get('new_password'),
-                    )
-                    history_log.record('admin', 'completed', res['username'], detail='Updated admin Basic Auth credentials')
-                    self._send(200, res)
-                    return
-                elif self.path == '/api/admin/runtime':
-                    updated = admin_runtime.update(data)
-                    history_log.record('admin', 'completed', 'runtime settings', detail='Updated admin runtime settings')
-                    self._send(200, {'settings': updated})
-                    return
-                elif self.path == '/api/notify/test':
-                    if data:
-                        raise ValueError('Expected an empty object')
-                    sent = notifier.send_test()
-                    self._send(200, {'sent': sent})
-                    return
-                elif self.path == '/api/history/clear':
-                    if data:
-                        raise ValueError('Expected an empty object')
-                    removed = history_log.clear()
-                    self._send(200, {'cleared': removed, 'entries': [], 'total': 0})
-                    return
-                elif self.path == '/api/system/cleanup':
-                    if not set(data) <= {'dry_run'}:
-                        raise ValueError('Expected optional dry_run')
-                    dry_run = bool(data.get('dry_run', False))
-                    if not dry_run:
-                        q_snap = queue.snapshot()
-                        has_active_dl = any(
-                            j.get('status') in {'pending', 'running', 'cancelling'}
-                            for j in (q_snap.get('jobs') or [])
-                        )
-                        has_active_runner = any(
-                            r.snapshot().get('status') == 'running'
-                            for r in (subtitle_runner, enhance_runner, convert_runner, export_runner, pikpak_runner)
-                        )
-                        if has_active_dl or has_active_runner:
-                            raise ValueError('Cannot clean temp files while a job is running')
-                    res = metrics_mod.cleanup_temp_artifacts(queue.root, dry_run=dry_run)
-                    if not dry_run and res.get('removed_count', 0) > 0:
-                        history_log.record(
-                            'cleanup', 'completed', f"{res['removed_count']} temp items",
-                            detail=f"freed {round(res['freed_bytes'] / (1024 * 1024), 1)} MB",
-                            size=int(res['freed_bytes']),
-                        )
-                    self._send(200, res)
-                    return
-                else:
-                    self._send(404, {'error': 'Not found'})
-                    return
-                self._send(200, queue.snapshot())
+                self._send(404, {'error': 'Not found'})
             except FileNotFoundError:
                 self._send(404, {'error': 'File not found'})
             except KeyError:
