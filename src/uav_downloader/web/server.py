@@ -3,7 +3,6 @@ import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import mimetypes
 import os
 import re
 import secrets
@@ -19,17 +18,11 @@ from .library import (
     TranslationLlmStore,
     MAX_SUBTITLE_BYTES,
     COVER_EXTENSIONS,
-    SUBTITLE_EXTENSIONS,
     VIDEO_EXTENSIONS,
-    delete_library_item,
-    move_video_bundle,
-    read_subtitle_file,
     resolve_safe_path,
     sanitize_segment,
-    save_subtitle_file,
     scan_library,
     srt_to_vtt,
-    transform_subtitle_file,
 )
 from . import auth as auth_mod
 from . import converter as converter_mod
@@ -53,6 +46,7 @@ from . import subsearch as subsearch_mod
 from . import tasks as tasks_mod
 from . import routes_admin
 from . import routes_files
+from . import routes_library
 from .ui import HTML, CSS, JS, FAVICON_SVG
 
 MAX_BODY = 256 * 1024
@@ -310,6 +304,13 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         return payload
 
     route_ctx = routes_files.RouteContext(root=queue.root, pikpak_runner=pikpak_runner, lib_tags=lib_tags)
+    library_ctx = routes_library.LibraryContext(
+        root=queue.root, subtitle_runner=subtitle_runner, groq_store=groq_store,
+        translator_store=translator_store, enhance_runner=enhance_runner,
+        convert_runner=convert_runner, export_runner=export_runner, pikpak_runner=pikpak_runner,
+        sub_search=sub_search, lib_tags=lib_tags, issue_frame_ticket=_issue_frame_ticket,
+        issue_ticket=_issue_ticket, library_payload=_library_payload,
+    )
     admin_ctx = routes_admin.AdminContext(
         task_board=task_board, watch_mgr=watch_mgr, retention=retention, state_bk=state_bk,
         health=health, rg_store=rg_store, glossary_store=glossary_store,
@@ -768,6 +769,10 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                 if split_route is not None:
                     split_route(self, data, route_ctx)
                     return
+                library_route = routes_library.POST_ROUTES.get(self.path)
+                if library_route is not None:
+                    library_route(self, data, library_ctx)
+                    return
                 admin_route = routes_admin.POST_ROUTES.get(self.path)
                 if admin_route is not None:
                     admin_route(self, data, admin_ctx)
@@ -798,225 +803,6 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         queue.start_now(data['id'])
                     else:
                         queue.remove(data['id'])
-                elif self.path == '/api/library/subtitle/read':
-                    if set(data) != {'path'} or not isinstance(data['path'], str):
-                        raise ValueError('Expected only path')
-                    self._send(200, read_subtitle_file(queue.root, data['path']))
-                    return
-                elif self.path == '/api/library/subtitle/save':
-                    if set(data) != {'path', 'content'}:
-                        raise ValueError('Expected path and content')
-                    self._send(200, save_subtitle_file(queue.root, data['path'], data['content']))
-                    return
-                elif self.path == '/api/library/subtitle/transform':
-                    allowed_tf_keys = {'path', 'action', 'offset_ms', 'find', 'replace', 'case_sensitive', 'save'}
-                    if (
-                        not set(data) <= allowed_tf_keys
-                        or 'path' not in data
-                        or 'action' not in data
-                        or not isinstance(data['path'], str)
-                        or not isinstance(data['action'], str)
-                    ):
-                        raise ValueError('Expected path and action')
-                    raw_offset = data.get('offset_ms', 0)
-                    if isinstance(raw_offset, bool) or not isinstance(raw_offset, int):
-                        raise ValueError('offset_ms must be an integer')
-                    find_val = data.get('find', '')
-                    replace_val = data.get('replace', '')
-                    if not isinstance(find_val, str) or not isinstance(replace_val, str):
-                        raise ValueError('find and replace must be strings')
-                    self._send(200, transform_subtitle_file(
-                        queue.root,
-                        data['path'],
-                        data['action'],
-                        offset_ms=raw_offset,
-                        find=find_val,
-                        replace=replace_val,
-                        case_sensitive=bool(data.get('case_sensitive', False)),
-                        save=bool(data.get('save', True)),
-                    ))
-                    return
-                elif self.path == '/api/library/subtitle/generate':
-                    allowed_sub_keys = {'path', 'mode', 'asr_engine', 'translator'}
-                    if (
-                        not set(data) <= allowed_sub_keys
-                        or 'path' not in data
-                        or 'mode' not in data
-                        or not isinstance(data['path'], str)
-                        or not isinstance(data['mode'], str)
-                    ):
-                        raise ValueError('Expected path and mode')
-                    asr_engine = data.get('asr_engine', 'auto')
-                    translator = data.get('translator', 'auto')
-                    if not isinstance(asr_engine, str) or not isinstance(translator, str):
-                        raise ValueError('Invalid asr_engine or translator')
-                    task = subtitle_runner.start(
-                        data['path'], data['mode'],
-                        asr_engine=asr_engine,
-                        translator=translator,
-                    )
-                    self._send(202, {'subtitle_task': task})
-                    return
-                elif self.path == '/api/library/subtitle/groq':
-                    allowed_groq_keys = {'api_key', 'model'}
-                    if not set(data) <= allowed_groq_keys or not data:
-                        raise ValueError('Expected api_key and/or model')
-                    api_key = data.get('api_key')
-                    model = data.get('model')
-                    if api_key is not None and not isinstance(api_key, str):
-                        raise ValueError('Invalid api_key')
-                    if model is not None and not isinstance(model, str):
-                        raise ValueError('Invalid model')
-                    from uav_downloader.subtitles import engine as subtitle_engine
-                    status = groq_store.update(api_key=api_key, model=model)
-                    status.update(translator_store.status())
-                    status['whisper_engine'] = subtitle_engine.active_whisper_engine()
-                    self._send(200, {'subtitle_capabilities': status})
-                    return
-                elif self.path == '/api/library/subtitle/translator':
-                    allowed_tx_keys = {'provider', 'openai_api_key', 'openai_model', 'groq_model'}
-                    if not set(data) <= allowed_tx_keys or not data:
-                        raise ValueError('Expected translation settings')
-                    for k in data:
-                        if not isinstance(data[k], str):
-                            raise ValueError(f'Invalid {k}')
-                    from uav_downloader.subtitles import engine as subtitle_engine
-                    status = translator_store.update(
-                        provider=data.get('provider'),
-                        openai_api_key=data.get('openai_api_key'),
-                        openai_model=data.get('openai_model'),
-                        groq_model=data.get('groq_model'),
-                    )
-                    status.update(groq_store.status())
-                    status['whisper_engine'] = subtitle_engine.active_whisper_engine()
-                    self._send(200, {'subtitle_capabilities': status})
-                    return
-                elif self.path == '/api/library/frame':
-                    if not set(data) <= {'path', 'time'} or 'path' not in data or not isinstance(data['path'], str):
-                        raise ValueError('Expected path and optional time')
-                    raw_time = data.get('time', 10)
-                    if isinstance(raw_time, bool) or not isinstance(raw_time, (int, float, str)):
-                        raise ValueError('Invalid frame timestamp')
-                    target = resolve_safe_path(queue.root, data['path'], must_exist=True)
-                    if target.suffix.lower() not in VIDEO_EXTENSIONS:
-                        raise ValueError('Frame preview is only supported for video files')
-                    ts = enhance_mod.parse_timestamp_seconds(raw_time)
-                    jpeg_bytes, meta = enhance_mod.extract_frame_jpeg(target, ts)
-                    tok = _issue_frame_ticket(jpeg_bytes)
-                    self._send(200, {'url': f'/api/frame/{tok}', **meta})
-                    return
-                elif self.path == '/api/library/enhance':
-                    allowed_keys = {
-                        'path', 'preset', 'preview',
-                        'start_time', 'duration', 'detect_face_mosaics',
-                        'max_clip_length', 'texture_strength', 'compare_side_by_side',
-                        'segments', 'deinterlace', 'cap_30fps', 'chunk_minutes',
-                        'delogo_boxes', 'delogo_mode',
-                    }
-                    if not set(data) <= allowed_keys or 'path' not in data or 'preset' not in data:
-                        raise ValueError('Expected path and preset')
-                    if not isinstance(data['path'], str) or not isinstance(data['preset'], str):
-                        raise ValueError('Invalid path or preset')
-                    preview = bool(data.get('preview', False))
-                    opts = {
-                        k: data[k] for k in (
-                            'start_time', 'duration', 'detect_face_mosaics',
-                            'max_clip_length', 'texture_strength', 'compare_side_by_side',
-                            'segments', 'deinterlace', 'cap_30fps', 'chunk_minutes',
-                            'delogo_boxes', 'delogo_mode',
-                        ) if k in data
-                    }
-                    task = enhance_runner.enqueue(data['path'], data['preset'], preview=preview, options=opts)
-                    self._send(202, {'enhance_task': task})
-                    return
-                elif self.path == '/api/library/convert':
-                    allowed_keys = {
-                        'path', 'preset', 'delete_source',
-                        'then_enhance', 'then_subtitle', 'export_dest', 'export_folder',
-                        'delete_after_export', 'sub_path', 'font_size', 'start_time', 'end_time',
-                    }
-                    if not set(data) <= allowed_keys or 'path' not in data:
-                        raise ValueError('Expected path and optional convert settings')
-                    if not isinstance(data['path'], str):
-                        raise ValueError('Invalid path')
-                    sub_path_val = data.get('sub_path', '')
-                    if not isinstance(sub_path_val, str):
-                        raise ValueError('Invalid sub_path')
-                    font_size_val = data.get('font_size', 22)
-                    if isinstance(font_size_val, bool) or not isinstance(font_size_val, int):
-                        raise ValueError('Invalid font_size')
-                    task = convert_runner.enqueue(
-                        data['path'],
-                        str(data.get('preset') or 'mp4_smart'),
-                        delete_source=bool(data.get('delete_source', False)),
-                        then_enhance=str(data.get('then_enhance') or 'none'),
-                        then_subtitle=str(data.get('then_subtitle') or 'none'),
-                        export_dest=str(data.get('export_dest') or 'none'),
-                        export_folder=str(data.get('export_folder') or ''),
-                        delete_after_export=bool(data.get('delete_after_export', False)),
-                        sub_path=sub_path_val,
-                        font_size=font_size_val,
-                        start_time=data.get('start_time'),
-                        end_time=data.get('end_time'),
-                    )
-                    self._send(202, {'convert_task': task})
-                    return
-                elif self.path == '/api/library/export':
-                    allowed_keys = {'path', 'dest', 'remote_folder', 'include_subtitles', 'delete_after_export'}
-                    if not set(data) <= allowed_keys or 'path' not in data or 'dest' not in data:
-                        raise ValueError('Expected path and dest')
-                    if not isinstance(data['path'], str) or not isinstance(data['dest'], str):
-                        raise ValueError('Invalid path or dest')
-                    task = export_runner.enqueue(
-                        data['path'],
-                        data['dest'],
-                        remote_folder=str(data.get('remote_folder') or ''),
-                        include_subtitles=bool(data.get('include_subtitles', True)),
-                        delete_after_export=bool(data.get('delete_after_export', False)),
-                    )
-                    self._send(202, {'export_task': task})
-                    return
-                elif self.path == '/api/library/cancel':
-                    if set(data) != {'kind'} or not isinstance(data['kind'], str):
-                        raise ValueError('Expected kind')
-                    kind = data['kind'].strip().lower()
-                    runners = {
-                        'convert': convert_runner,
-                        'subtitle': subtitle_runner,
-                        'enhance': enhance_runner,
-                        'export': export_runner,
-                        'pikpak': pikpak_runner,
-                    }
-                    if kind not in runners:
-                        raise ValueError('Unsupported task kind')
-                    snap = runners[kind].cancel()
-                    self._send(200, {'kind': kind, 'task': snap})
-                    return
-                elif self.path == '/api/library/stream-ticket':
-                    if set(data) != {'path'} or not isinstance(data['path'], str):
-                        raise ValueError('Expected only path')
-                    target = resolve_safe_path(queue.root, data['path'], must_exist=True)
-                    if target.suffix.lower() not in VIDEO_EXTENSIONS:
-                        raise ValueError('Only video files can be streamed')
-                    mime = mimetypes.guess_type(target.name)[0] or 'video/mp4'
-                    vid_tok = _issue_ticket(target, mime, is_vtt=False)
-                    subs = []
-                    for cand in sorted(target.parent.iterdir()):
-                        if cand.is_file() and cand.suffix.lower() in SUBTITLE_EXTENSIONS:
-                            if cand.name.startswith(target.stem + '.') or cand.stem == target.stem:
-                                lang = cand.name[len(target.stem) + 1:-len(cand.suffix)] if cand.name.startswith(target.stem + '.') else 'sub'
-                                sub_tok = _issue_ticket(cand, 'text/vtt; charset=utf-8', is_vtt=True)
-                                subs.append({
-                                    'lang': lang or 'sub',
-                                    'label': (lang or 'sub').upper(),
-                                    'url': f'/api/stream/{sub_tok}',
-                                })
-                    self._send(200, {
-                        'name': target.name,
-                        'video_url': f'/api/stream/{vid_tok}',
-                        'subtitles': subs,
-                    })
-                    return
                 elif self.path == '/api/notify/config':
                     cfg = notifier.update(data)
                     self._send(200, cfg)
@@ -1050,28 +836,6 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                     removed = history_log.clear()
                     self._send(200, {'cleared': removed, 'entries': [], 'total': 0})
                     return
-                elif self.path == '/api/library/subsearch':
-                    if not set(data) <= {'q', 'lang'} or 'q' not in data:
-                        raise ValueError('Expected q and optional lang')
-                    lang = data.get('lang', '')
-                    if not isinstance(lang, str):
-                        raise ValueError('Invalid lang')
-                    videos = scan_library(queue.root).get('videos', [])
-                    self._send(200, sub_search.search(videos, data['q'], lang))
-                    return
-                elif self.path == '/api/library/tags':
-                    if not set(data) <= {'paths', 'add', 'remove'} or not isinstance(data.get('paths'), list):
-                        raise ValueError('Expected paths with add and/or remove')
-                    rels = []
-                    for p in data['paths'][:library_tags_mod.MAX_PATHS_PER_CALL + 1]:
-                        if not isinstance(p, str):
-                            raise ValueError('Invalid path')
-                        target = resolve_safe_path(queue.root, p, must_exist=True)
-                        if target.suffix.lower() not in VIDEO_EXTENSIONS:
-                            raise ValueError('Only videos can be tagged')
-                        rels.append(target.relative_to(queue.root.resolve()).as_posix())
-                    self._send(200, lib_tags.update(rels, data.get('add'), data.get('remove')))
-                    return
                 elif self.path == '/api/system/cleanup':
                     if not set(data) <= {'dry_run'}:
                         raise ValueError('Expected optional dry_run')
@@ -1096,35 +860,6 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                             size=int(res['freed_bytes']),
                         )
                     self._send(200, res)
-                    return
-                elif self.path == '/api/library/move':
-                    if not set(data) <= {'path', 'folder', 'name'} or 'path' not in data:
-                        raise ValueError('Expected path and optional folder/name')
-                    old_rel = resolve_safe_path(queue.root, data['path'], must_exist=True).relative_to(
-                        queue.root.resolve()).as_posix()
-                    moved = move_video_bundle(
-                        queue.root,
-                        data['path'],
-                        new_folder=data.get('folder'),
-                        new_stem=data.get('name'),
-                    )
-                    lib_tags.rename(old_rel, moved['path'])
-                    self._send(200, _library_payload())
-                    return
-                elif self.path == '/api/library/delete':
-                    if not set(data) <= {'path', 'include_sidecars'} or 'path' not in data:
-                        raise ValueError('Expected path')
-                    include = bool(data.get('include_sidecars', False))
-                    delete_library_item(queue.root, data['path'], include_sidecars=include)
-                    self._send(200, _library_payload())
-                    return
-                elif self.path == '/api/library/download':
-                    if set(data) != {'path'} or not isinstance(data['path'], str):
-                        raise ValueError('Expected only path')
-                    target = resolve_safe_path(queue.root, data['path'], must_exist=True)
-                    if target.suffix.lower() not in (VIDEO_EXTENSIONS | SUBTITLE_EXTENSIONS):
-                        raise ValueError('File type cannot be downloaded')
-                    self._send_file(target)
                     return
                 else:
                     self._send(404, {'error': 'Not found'})
