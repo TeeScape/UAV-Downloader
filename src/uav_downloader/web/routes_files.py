@@ -15,6 +15,7 @@ from . import pikpak as pikpak_mod
 class RouteContext:
     root: Path
     pikpak_runner: object
+    lib_tags: object = None  # LibraryTags: keeps tags on rename/move
 
 
 def _files_ls(req, data, ctx):
@@ -44,9 +45,15 @@ def _files_rename(req, data, ctx):
         raise ValueError('Invalid new_name')
     if data.get('dest_dir') is not None and not isinstance(data['dest_dir'], str):
         raise ValueError('Invalid dest_dir')
+    root_resolved = Path(ctx.root).resolve()
+    old_rel = filemanager_mod.resolve_entry(
+        root_resolved, data['path'], must_exist=True, allow_root=False,
+    ).relative_to(root_resolved).as_posix()
     moved = filemanager_mod.rename_or_move(
         ctx.root, data['path'], new_name=data.get('new_name'), dest_dir=data.get('dest_dir'),
     )
+    if ctx.lib_tags is not None and isinstance(moved, dict) and moved.get('path'):
+        ctx.lib_tags.rename(old_rel, moved['path'])
     req._send(200, {'moved': moved})
 
 

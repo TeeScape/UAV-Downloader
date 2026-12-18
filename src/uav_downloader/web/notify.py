@@ -56,6 +56,24 @@ def _check_public_host(host: str, *, resolve_errors_ok: bool) -> None:
             raise ValueError('Webhook URL cannot target private or local IP addresses')
 
 
+def _mask_url(url: str) -> str:
+    """Webhook URLs carry their secret token in the path: show host + tail only."""
+    if not url:
+        return ''
+    parts = urlsplit(url)
+    return f'{parts.scheme}://{parts.netloc}/\u2022\u2022\u2022\u2022{url[-4:]}'
+
+
+def _unmask(value: Any, current: str) -> str:
+    """Keep the stored URL when the client sends back the masked form (or nothing)."""
+    if value is None:
+        return current
+    text = str(value).strip()
+    if current and text == _mask_url(current):
+        return current
+    return text
+
+
 class WebhookNotifier:
     """Persisted webhook configuration + async fire-and-forget notifier."""
 
@@ -97,10 +115,10 @@ class WebhookNotifier:
             tok = str(self._config.get('telegram_bot_token') or '')
             return {
                 'enabled': bool(self._config.get('enabled')),
-                'discord_url': str(self._config.get('discord_url') or ''),
+                'discord_url': _mask_url(str(self._config.get('discord_url') or '')),
                 'telegram_chat_id': str(self._config.get('telegram_chat_id') or ''),
                 'telegram_configured': bool(tok and self._config.get('telegram_chat_id')),
-                'generic_url': str(self._config.get('generic_url') or ''),
+                'generic_url': _mask_url(str(self._config.get('generic_url') or '')),
             }
 
     def update(self, data: dict[str, Any]) -> dict[str, Any]:
@@ -108,8 +126,8 @@ class WebhookNotifier:
             raise ValueError('Expected JSON object')
         with self._lock:
             enabled = bool(data.get('enabled', self._config['enabled']))
-            discord = _validate_https_url(data.get('discord_url', self._config['discord_url']))
-            generic = _validate_https_url(data.get('generic_url', self._config['generic_url']))
+            discord = _validate_https_url(_unmask(data.get('discord_url'), self._config['discord_url']))
+            generic = _validate_https_url(_unmask(data.get('generic_url'), self._config['generic_url']))
             tg_chat = str(data.get('telegram_chat_id', self._config['telegram_chat_id']) or '').strip()
             tg_tok = self._config['telegram_bot_token']
             if 'telegram_bot_token' in data:

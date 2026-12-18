@@ -103,6 +103,33 @@ class LibraryTags:
         payload['all_tags'] = [{'tag': t, 'count': n}
                                for t, n in sorted(counts.items(), key=lambda kv: kv[0].casefold())]
 
+    def rename(self, old: str, new: str) -> None:
+        """Carry tags along when a video, or a folder of videos, is renamed or moved."""
+        old, new = str(old or '').strip('/'), str(new or '').strip('/')
+        if not old or not new or old == new:
+            return
+        with self._lock:
+            moved = False
+            for rel in list(self._tags):
+                if rel == old:
+                    dest = new
+                elif rel.startswith(old + '/'):
+                    dest = new + rel[len(old):]
+                else:
+                    continue
+                tags = self._tags.pop(rel)
+                merged = list(self._tags.get(dest, []))
+                for t in tags:
+                    if t.casefold() not in (m.casefold() for m in merged):
+                        merged.append(t)
+                self._tags[dest] = merged[:MAX_TAGS_PER_VIDEO]
+                moved = True
+            if moved:
+                try:
+                    self._save_locked()
+                except OSError:
+                    pass
+
     def update(self, paths: list[str], add=None, remove=None) -> dict:
         add_l, remove_l = _clean_list(add, 'add'), _clean_list(remove, 'remove')
         if not add_l and not remove_l:

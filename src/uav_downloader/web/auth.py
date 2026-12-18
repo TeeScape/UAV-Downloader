@@ -271,6 +271,10 @@ class AdminRuntimeSettings:
     def __init__(self, state_dir: Path):
         self.path = Path(state_dir) / 'admin_settings.json'
         self._lock = threading.RLock()
+        # Values from .env / the service environment before any saved override:
+        # only settings the admin changed away from these are persisted, so
+        # later .env edits to the other keys still take effect.
+        self._env_base = self.snapshot()
         self._load_and_apply()
 
     def _load_and_apply(self) -> None:
@@ -280,6 +284,9 @@ class AdminRuntimeSettings:
             data = json.loads(self.path.read_text(encoding='utf-8'))
             if isinstance(data, dict):
                 self._apply_dict(data)
+                if data:
+                    print(f'[uav-web] admin_settings.json overrides .env for: {", ".join(sorted(data))}',
+                          flush=True)
         except Exception:
             pass
 
@@ -314,6 +321,11 @@ class AdminRuntimeSettings:
                 pass
         if 'proxy_supjav' in data:
             os.environ['UAV_SUPJAV_PROXY'] = str(data['proxy_supjav'] or '').strip()
+            try:  # the watch-list scraper is cached: rebuild it with the new proxy
+                from uav_downloader.sites import supjav as _supjav
+                _supjav._browser_scraper = None
+            except Exception:
+                pass
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -357,6 +369,7 @@ class AdminRuntimeSettings:
                 cur['proxy_123av'] = self._validate_proxy(raw['proxy_123av'])
             if 'proxy_supjav' in raw:
                 cur['proxy_supjav'] = self._validate_proxy(raw['proxy_supjav'])
-            _atomic_write_secret(self.path, cur)
+            changed = {k: v for k, v in cur.items() if v != self._env_base.get(k)}
+            _atomic_write_secret(self.path, changed)
             self._apply_dict(cur)
             return self.snapshot()

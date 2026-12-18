@@ -783,6 +783,21 @@ def _get_cached_system_proxy():
         return dict(routes), status
 
 
+# Per-site proxies set in the Admin console. They must win over the global
+# routes below, which are passed on every request and so override any
+# proxy configured on the session itself.
+_SITE_PROXY_ENV = {'supjav': 'UAV_SUPJAV_PROXY'}
+
+
+def site_proxy_request_kwargs(site_key=None):
+    """Like proxy_request_kwargs(), but a per-site proxy (Admin console) wins."""
+    env = _SITE_PROXY_ENV.get(site_key or '')
+    site_proxy = os.environ.get(env, '').strip() if env else ''
+    if site_proxy:
+        return {'proxies': {'http': site_proxy, 'https': site_proxy, 'all': site_proxy}}
+    return proxy_request_kwargs()
+
+
 def proxy_request_kwargs():
     """Return explicit routes for requests and curl_cffi.
 

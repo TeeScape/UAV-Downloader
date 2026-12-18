@@ -220,7 +220,7 @@ def fetch_with_mirrors(scraper, url, site_key, validate, timeout=15, headers_fac
                 try:
                     r = scraper.get(
                         target, timeout=timeout, headers=hdrs or {}, cookies=cookies,
-                        **config.proxy_request_kwargs())
+                        **config.site_proxy_request_kwargs(site_key))
                 except Exception:
                     r = None
                     transport_failures += 1

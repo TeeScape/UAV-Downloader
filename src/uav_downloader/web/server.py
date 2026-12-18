@@ -309,7 +309,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         }
         return payload
 
-    route_ctx = routes_files.RouteContext(root=queue.root, pikpak_runner=pikpak_runner)
+    route_ctx = routes_files.RouteContext(root=queue.root, pikpak_runner=pikpak_runner, lib_tags=lib_tags)
     admin_ctx = routes_admin.AdminContext(
         task_board=task_board, watch_mgr=watch_mgr, retention=retention, state_bk=state_bk,
         health=health, rg_store=rg_store, glossary_store=glossary_store,
@@ -1100,12 +1100,15 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                 elif self.path == '/api/library/move':
                     if not set(data) <= {'path', 'folder', 'name'} or 'path' not in data:
                         raise ValueError('Expected path and optional folder/name')
-                    move_video_bundle(
+                    old_rel = resolve_safe_path(queue.root, data['path'], must_exist=True).relative_to(
+                        queue.root.resolve()).as_posix()
+                    moved = move_video_bundle(
                         queue.root,
                         data['path'],
                         new_folder=data.get('folder'),
                         new_stem=data.get('name'),
                     )
+                    lib_tags.rename(old_rel, moved['path'])
                     self._send(200, _library_payload())
                     return
                 elif self.path == '/api/library/delete':

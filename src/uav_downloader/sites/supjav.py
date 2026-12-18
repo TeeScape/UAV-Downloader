@@ -239,7 +239,7 @@ def _fetch_embed(scraper, url, referer):
             raise ValueError('Unsafe playback source URL')
         response = scraper.get(
             url, headers={'Referer': referer}, timeout=25,
-            allow_redirects=False, **config.proxy_request_kwargs())
+            allow_redirects=False, **config.site_proxy_request_kwargs('supjav'))
         if not _public_https_url(str(response.url)):
             raise ValueError('Unsafe playback source response URL')
         if response.status_code not in (301, 302, 303, 307, 308):
@@ -437,7 +437,7 @@ class SiteSupJav(M3U8Crawler):
             api_response = scraper.post(
                 api_url, headers=source_headers,
                 json={'filecode': filecode, 'device': 'web', 'codecs': []},
-                timeout=25, allow_redirects=False, **config.proxy_request_kwargs(),
+                timeout=25, allow_redirects=False, **config.site_proxy_request_kwargs('supjav'),
             )
             if api_response.status_code != 200:
                 raise RuntimeError(f'VAS returned HTTP {api_response.status_code}')
@@ -619,7 +619,7 @@ class SiteSupJav(M3U8Crawler):
                 timeout=60,
                 stream=True,
                 allow_redirects=True,
-                **config.proxy_request_kwargs(),
+                **config.site_proxy_request_kwargs('supjav'),
             )
             info = _content_range(getattr(probe, 'headers', {}).get('content-range'))
             if getattr(probe, 'status_code', 0) != 206 or not info or info[:2] != (0, 0):
@@ -665,7 +665,7 @@ class SiteSupJav(M3U8Crawler):
                         timeout=60,
                         stream=True,
                         allow_redirects=True,
-                        **config.proxy_request_kwargs(),
+                        **config.site_proxy_request_kwargs('supjav'),
                     )
                     response_range = _content_range(
                         getattr(response, 'headers', {}).get('content-range'))
@@ -762,7 +762,7 @@ class SiteSupJav(M3U8Crawler):
                     timeout=60,
                     stream=True,
                     allow_redirects=True,
-                    **config.proxy_request_kwargs(),
+                    **config.site_proxy_request_kwargs('supjav'),
                 )
                 status = getattr(resp, 'status_code', 0)
                 response_range = _content_range(

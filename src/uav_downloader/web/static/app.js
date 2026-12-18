@@ -407,6 +407,9 @@ function renderTaskBanner(el, text, isErr, cancelKind, pct, preview) {
     const btn = node("button", "Cancel", "danger");
     btn.type = "button";
     btn.onclick = async () => {
+      // Cancel stops the running task AND clears everything queued behind it.
+      const queued = / \(\+\d+ queued\)/.test(text);
+      if (!confirm(queued ? "Stop the running task and clear its whole queue?" : "Stop the running task?")) return;
       try {
         await api("/api/library/cancel", {kind: cancelKind});
         refreshSystem();
