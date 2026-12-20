@@ -46,6 +46,7 @@ from . import subsearch as subsearch_mod
 from . import tasks as tasks_mod
 from . import routes_admin
 from . import routes_core
+from . import routes_get
 from . import routes_files
 from . import routes_library
 from .ui import HTML, CSS, JS, FAVICON_SVG
@@ -317,6 +318,14 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         history_log=history_log,
         runners=(subtitle_runner, enhance_runner, convert_runner, export_runner, pikpak_runner),
     )
+    get_ctx = routes_get.GetContext(
+        queue=queue, library_payload=_library_payload, rg_store=rg_store, task_board=task_board,
+        glossary_store=glossary_store, retention=retention, state_bk=state_bk, health=health,
+        watch_mgr=watch_mgr, subtitle_runner=subtitle_runner, pikpak_runner=pikpak_runner,
+        convert_runner=convert_runner, enhance_runner=enhance_runner, export_runner=export_runner,
+        disk_fc=disk_fc, notifier=notifier, auth_store=auth_store, admin_runtime=admin_runtime,
+        history_log=history_log, started_at=started_at,
+    )
     admin_ctx = routes_admin.AdminContext(
         task_board=task_board, watch_mgr=watch_mgr, retention=retention, state_bk=state_bk,
         health=health, rg_store=rg_store, glossary_store=glossary_store,
@@ -437,99 +446,9 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                       '/favicon.ico': (FAVICON_SVG, 'image/svg+xml; charset=utf-8')}
             if self.path in static:
                 self._send(200, *static[self.path])
-            elif self.path == '/api/queue':
+            elif self.path in routes_get.GET_ROUTES:
                 if self._auth():
-                    self._send(200, queue.snapshot())
-            elif self.path == '/api/library':
-                if self._auth():
-                    self._send(200, _library_payload())
-            elif self.path == '/api/rapidgator':
-                if self._auth():
-                    self._send(200, rg_store.status())
-            elif self.path == '/api/tasks':
-                if self._auth():
-                    self._send(200, task_board.snapshot())
-            elif self.path == '/api/subtitle/glossary':
-                if self._auth():
-                    self._send(200, glossary_store.status())
-            elif self.path == '/api/retention':
-                if self._auth():
-                    self._send(200, retention.status())
-            elif self.path == '/api/backup/state':
-                if self._auth():
-                    self._send(200, state_bk.status())
-            elif self.path == '/api/health/subtitles':
-                if self._auth():
-                    self._send(200, health.status())
-            elif self.path == '/api/watch':
-                if self._auth():
-                    self._send(200, watch_mgr.list())
-            elif self.path == '/api/pikpak/status':
-                if self._auth():
-                    self._send(200, {
-                        'available': pikpak_mod.available(),
-                        'task': pikpak_runner.snapshot(),
-                        'convert_task': convert_runner.snapshot(),
-                        'export_task': export_runner.snapshot(),
-                        'cloud': converter_mod.cloud_capabilities(),
-                    })
-            elif self.path == '/api/system':
-                if self._auth():
-                    sys_data = metrics_mod.system_metrics(queue.root)
-                    active = []
-                    sub = subtitle_runner.snapshot()
-                    if sub.get('status') == 'running':
-                        cues = f"{sub['cues_done']}/{sub['cues_total']} lines" if sub.get('cues_total') else ''
-                        eta = f"ETA ~{sub['eta']}" if sub.get('eta') else ''
-                        extra = ' · '.join(x for x in (sub.get('stage') or '', cues, eta) if x)
-                        active.append({
-                            'kind': 'subtitle',
-                            'label': f"AI Subtitle ({sub.get('mode', '')}): {sub.get('path', '')}",
-                            'detail': extra,
-                            'percent': int(sub.get('percent') or 0),
-                            'queued': int(sub.get('queued') or 0),
-                            'preview': list(sub.get('preview') or [])[-2:],
-                        })
-                    for kind, snap, prefix in (
-                        ('pikpak', pikpak_runner.snapshot(), 'PikPak Pull'),
-                        ('convert', convert_runner.snapshot(), 'Convert'),
-                        ('enhance', enhance_runner.snapshot(), 'AI Enhance'),
-                        ('export', export_runner.snapshot(), 'Cloud Export'),
-                    ):
-                        if snap.get('status') == 'running':
-                            name = snap.get('path') or snap.get('name') or ''
-                            st_txt = str(snap.get('stage') or '')
-                            eta_txt = f"ETA ~{snap['eta']}" if snap.get('eta') else ''
-                            active.append({
-                                'kind': kind,
-                                'label': f"{prefix}: {name}",
-                                'detail': ' · '.join(x for x in (st_txt, eta_txt) if x),
-                                'percent': int(snap.get('percent') or 0),
-                                'queued': int(snap.get('queued') or 0),
-                                'preview': [],
-                            })
-                    sys_data['active_tasks'] = active
-                    fc = disk_fc.estimate(free=sys_data.get('disk_free') or None)
-                    sys_data['disk_growth_per_day'] = fc['growth_bytes_per_day']
-                    sys_data['disk_full_in_hours'] = fc['full_in_hours']
-                    metrics_mod.check_disk_alert(sys_data, notifier)
-                    self._send(200, sys_data)
-            elif self.path == '/api/notify/config':
-                if self._auth():
-                    self._send(200, notifier.get_public_config())
-            elif self.path == '/api/admin/info':
-                if self._auth():
-                    self._send(200, {
-                        **auth_store.status(),
-                        'uptime_seconds': int(time.monotonic() - started_at),
-                        'settings': admin_runtime.snapshot(),
-                    })
-            elif self.path == '/api/history':
-                if self._auth():
-                    self._send(200, {
-                        'entries': history_log.list(limit=300),
-                        'total': history_log.count(),
-                    })
+                    self._send(200, routes_get.GET_ROUTES[self.path](get_ctx))
             elif self.path.startswith('/api/cover/'):
                 parts = self.path[len('/api/cover/'):].split('/')
                 with stream_lock:
