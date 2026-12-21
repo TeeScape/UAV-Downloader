@@ -1416,6 +1416,12 @@ def test_chinese_reuses_existing_english_without_whisper(
     video.write_bytes(b'video')
     english = tmp_path / 'movie.en.srt'
     english.write_text(_sample_srt('Existing English.'), encoding='utf-8')
+    # Pin a local provider: the real setting on a dev machine may be an API
+    # one, which (by design) always translates from the Japanese source.
+    local_profile = SimpleNamespace(
+        provider='local', model='', base_url='', api_key='', uses_api=False)
+    monkeypatch.setattr(
+        subtitles, '_selected_translation_profile', lambda: local_profile)
     monkeypatch.setattr(
         subtitles, '_prepare_runtime',
         lambda *_args: pytest.fail('English SRT should avoid Whisper'))

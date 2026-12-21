@@ -42,7 +42,7 @@ scripts/verify.sh          # Python syntax, node --check on the served JS, web +
 scripts/verify.sh --full   # then the whole suite
 ```
 `tests/test_web_ui_contract.py` enforces the CSP/DOM rules in section 2.3 and that every `/api/...` path in `app.js` has a server route.
-Full repository suite (as of 2026-12-21): **1,810 passed**, 6 skipped, 1 known failure (`test_chinese_reuses_existing_english_without_whisper`, fails on the base commit too). `scripts/verify.sh` alone runs **276** tests.
+Full repository suite (as of 2026-12-22): **1,811 passed**, 6 skipped, 0 failures (`verify.sh --full` exits 0). `scripts/verify.sh` alone runs **276** tests.
 
 ## 4. Key Architecture Summary
 

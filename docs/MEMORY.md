@@ -5,7 +5,7 @@
 ## Current Deployment Status
 - **Production VPS (`https://uav.teerapol-k.com`):** All features below are deployed, verified (`uav-downloader.service` `active`, HTTP 200), with `faster-whisper` (`large-v3-turbo`) and Lada `lada_mosaic_restoration_model_generic_v1.2_full.pth` installed.
 - **Local Dev (`http://127.0.0.1:8765`):** Running latest code with `./download` and `./state`.
-- **Tests:** `scripts/verify.sh` = syntax + `node --check` + web/UI-contract tests, **276 passed** (2026-12-21); full repository `pytest` **1,810 passed, 6 skipped, 1 failed** (2026-12-21). The one failure, `test_chinese_reuses_existing_english_without_whisper`, fails on the base commit too (it depends on the machine's desktop app config, e.g. `selected_provider=openai-compatible`), so `verify.sh --full` exits non-zero until that test is isolated.
+- **Tests:** `scripts/verify.sh` = syntax + `node --check` + web/UI-contract tests, **276 passed** (2026-12-21); full repository `pytest` **1,811 passed, 6 skipped, 0 failed** (2026-12-22). `test_chinese_reuses_existing_english_without_whisper` used to fail because it read the machine's real translation provider (`openai-compatible` → `uses_api=True`); it now pins a local profile, so `verify.sh --full` exits 0.
 
 ---
 
