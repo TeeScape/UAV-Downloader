@@ -42,23 +42,34 @@ async function api(path, body) {
   // A poll sent with the old password can land after a credential change: only log out
   // when the rejected login is still the one in use.
   if (response.status === 401) { if(session===requestSession && token===sentToken){const typed=loggingIn;loggingIn=false;disconnect();notice(typed ? "Invalid username or password" : "Session expired. Sign in again.");} throw new Error("Unauthorized"); }
-  const data = await response.json();
+  let data;
+  try { data = await response.json(); }
+  catch (_) { throw new Error(response.ok ? "Unexpected server response" : "Server error (" + response.status + "). Try again in a moment."); }
   if (!response.ok) throw new Error(data.error || "Request failed");
   return data;
 }
-async function downloadFile(relPath, filename) {
+// Downloads go through a short-lived ticket so the browser streams the file to disk itself,
+// instead of this page buffering the whole video in memory first.
+async function startDownload(ticketPath, relPath, filename) {
   try {
-    notice("Preparing download: " + filename + "…");
-    const response = await fetch("/api/library/download", {method:"POST", cache:"no-store", credentials:"omit", headers:{"Authorization":authHeader(),"X-Requested-With":"fetch","Content-Type":"application/json"}, body:JSON.stringify({path:relPath})});
-    if (response.status === 401) { disconnect(); notice("Session expired. Sign in again."); return; }
-    if (!response.ok) { const err = await response.json().catch(()=>({})); throw new Error(err.error || "Download failed"); }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(()=>URL.revokeObjectURL(url), 10000);
-    notice("");
+    notice("Starting download: " + filename + "…", true);
+    const ticket = await api(ticketPath, {path: relPath});
+    const link = document.createElement("a");
+    link.href = ticket.url; link.download = ticket.name || filename;
+    document.body.appendChild(link); link.click(); link.remove();
+    notice("Download started: " + (ticket.name || filename), true);
   } catch (error) { notice(error.message); }
+}
+function downloadFile(relPath, filename) { return startDownload("/api/library/download-ticket", relPath, filename); }
+// Disable a button while its async click handler runs so a double click cannot submit twice.
+function guardBusy(btn) {
+  const handler = btn.onclick;
+  btn.onclick = async event => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try { return await handler.call(btn, event); } finally { btn.disabled = false; }
+  };
+  return btn;
 }
 function node(tag, text, className) {const element=document.createElement(tag); if(text !== undefined)element.textContent=text;if(className)element.className=className;return element;}
 function switchAdminSection(sec) {
@@ -603,10 +614,11 @@ function libTile(v) {
   } else cover.append(node("span", "No cover", "lib-tile-nocover"));
   const chk = document.createElement("input");
   chk.type = "checkbox"; chk.className = "sel-chk"; chk.checked = libSelected.has(v.path);
-  chk.title = "Select";
+  chk.title = "Select"; chk.setAttribute("aria-label", "Select " + v.name);
   chk.onclick = e => e.stopPropagation();
   chk.onchange = () => { if (chk.checked) libSelected.add(v.path); else libSelected.delete(v.path); tile.className = "lib-tile" + (chk.checked ? " selected" : ""); updateLibBatchBar(); };
-  cover.append(chk);
+  const media = node("div", undefined, "lib-tile-media");
+  media.append(cover, chk);
   const body = node("div", undefined, "lib-tile-body");
   body.append(node("span", v.code || (v.name.split(".").pop() || "").toUpperCase(), "lib-tile-code"));
   const title = node("p", v.name, "lib-tile-title"); title.title = v.name;
@@ -622,7 +634,7 @@ function libTile(v) {
   more.onclick = () => { $("lib-search").value = v.code || v.stem || v.name; openStudios.add(v.path); setLibView("list"); };
   acts.append(play, more);
   body.append(acts);
-  tile.append(cover, body);
+  tile.append(media, body);
   return tile;
 }
 function renderLibrary() {
@@ -742,7 +754,7 @@ function renderLibrary() {
     const titleRow = node("div", undefined, "title-row");
     const chk = document.createElement("input");
     chk.type = "checkbox"; chk.className = "sel-chk";
-    chk.checked = libSelected.has(v.path);
+    chk.checked = libSelected.has(v.path); chk.setAttribute("aria-label", "Select " + v.name);
     chk.onchange = () => { if (chk.checked) libSelected.add(v.path); else libSelected.delete(v.path); updateLibBatchBar(); };
     const titleWrap = node("p", v.name, "lib-title");
     const ext = (v.name.split(".").pop() || "").toLowerCase();
@@ -775,7 +787,7 @@ function renderLibrary() {
     }
     infoCol.append(pills);
 
-    const subSel = node("select");
+    const subSel = node("select"); subSel.setAttribute("aria-label", "Subtitle language to generate");
     for (const [val, txt] of [["th","Thai (.th.srt)"],["ja","Japanese (.ja.srt)"],["en","English (.en.srt)"],["zh","Chinese (.zh-TW.srt)"]]) {
       const opt = node("option", txt); opt.value = val; subSel.append(opt);
     }
@@ -835,7 +847,7 @@ function renderLibrary() {
         renderLibrary();
       } catch (e) { notice(e.message); }
     };
-    const enhSel = node("select");
+    const enhSel = node("select"); enhSel.setAttribute("aria-label", "Enhancement preset");
     for (const [val, txt] of [
       ["upscale_cinema_1080p","AI Upscale: Cinema 1080p (+Face)"],
       ["upscale_cinema_4k","AI Upscale: Cinema 4K (+Face)"],
@@ -854,7 +866,7 @@ function renderLibrary() {
     dmStart.type = "text"; dmStart.placeholder = "Start 00:00"; dmStart.title = "Start timestamp (MM:SS or HH:MM:SS)";
     const dmDur = document.createElement("input");
     dmDur.type = "number"; dmDur.min = "1"; dmDur.max = "3600"; dmDur.placeholder = "Sec (Full)"; dmDur.title = "Clip duration in seconds (blank = full video)";
-    const dmTex = node("select");
+    const dmTex = node("select"); dmTex.setAttribute("aria-label", "De-mosaic grain");
     for (const [val, txt] of [["medium","Grain: Medium"],["subtle","Grain: Subtle"],["crisp","Grain: Crisp"],["off","Grain: Off"]]) {
       const opt = node("option", txt); opt.value = val; dmTex.append(opt);
     }
@@ -873,7 +885,7 @@ function renderLibrary() {
     const dmSeg = document.createElement("input");
     dmSeg.type = "text"; dmSeg.className = "dm-seg-input"; dmSeg.placeholder = "Segments e.g. 12:00-25:00, 48:00-1:05:00";
     dmSeg.title = "Multi-segment ranges to de-mosaic (other parts kept original)";
-    const dmChunk = node("select");
+    const dmChunk = node("select"); dmChunk.setAttribute("aria-label", "Checkpoint chunk size");
     for (const [val, txt] of [["5","Checkpoint: 5m chunks (Resume)"],["10","Checkpoint: 10m chunks"],["0","Checkpoint: Off (single pass)"]]) {
       const opt = node("option", txt); opt.value = val; dmChunk.append(opt);
     }
@@ -915,7 +927,7 @@ function renderLibrary() {
         await refreshLibrary();
       } catch (e) { notice(e.message); }
     };
-    const convSel = node("select");
+    const convSel = node("select"); convSel.setAttribute("aria-label", "Conversion preset");
     for (const [val, txt] of [
       ["mp4_smart","Smart MP4 (auto remux/H.264)"],
       ["mp4_h264","MP4 H.264 (CRF 20)"],
@@ -936,7 +948,7 @@ function renderLibrary() {
         await refreshLibrary();
       } catch (e) { notice(e.message); }
     };
-    const expSel = node("select");
+    const expSel = node("select"); expSel.setAttribute("aria-label", "Export destination");
     for (const [val, txt] of [
       ["pikpak","PikPak (/converted)"],
       ["gdrive","Google Drive (gdrive:)"],
@@ -982,17 +994,18 @@ function renderLibrary() {
           await refreshLibrary();
         } catch (e) { notice(e.message); }
       };
+      guardBusy(qConv);
       rowActions.append(qConv);
     }
     dlBtn.textContent = "Download";
     moveBtn.textContent = "Move";
     // Convertor (same VPS) reads this downloads folder in place: open the file
     // there as an input; its results are saved back beside the video.
-    const openConv = node("button", "Convertor ↗");
+    const openConv = node("button", "Open in Convertor");
     openConv.type = "button";
     openConv.title = "Open in Convertor (results are saved next to this video)";
     openConv.onclick = () => window.open(CONVERTOR_URL + "?uav=" + encodeURIComponent(v.path), "_blank", "noopener");
-    const driveBtn = node("button", "Drive ↑");
+    const driveBtn = node("button", "Upload to Drive");
     driveBtn.type = "button";
     driveBtn.title = "Upload this video + its subtitles to Google Drive (keeps the local copy)";
     driveBtn.onclick = async () => {
@@ -1005,8 +1018,18 @@ function renderLibrary() {
       } catch (e) { notice(e.message); }
       finally { driveBtn.disabled = false; }
     };
-    rowActions.append(dlBtn, moveBtn, driveBtn, openConv, delBtn);
+    // Play and Studio stay in view; the rest sit in a menu, with Delete last and set apart.
+    const more = node("details", undefined, "row-more");
+    const moreSummary = node("summary", "More");
+    moreSummary.setAttribute("aria-label", "More actions for " + v.name);
+    const menu = node("div", undefined, "row-more-menu");
+    delBtn.classList.add("menu-danger");
+    menu.append(dlBtn, moveBtn, driveBtn, openConv, delBtn);
+    menu.onclick = event => { if (event.target.closest("button")) more.open = false; };
+    more.append(moreSummary, menu);
+    rowActions.append(more);
     topRow.append(infoCol, rowActions);
+    for (const b of [genBtn, moveBtn, delBtn, enhBtn, prevBtn, convBtn, expBtn]) guardBusy(b);
     card.append(topRow);
 
     if (isOpen) {
@@ -1092,13 +1115,13 @@ function renderLibrary() {
       if (v.subtitles && v.subtitles.length) {
         const muxBar = node("div", undefined, "sub-mux-bar");
         const muxLeft = node("div", undefined, "actions");
-        const muxSubSel = node("select");
+        const muxSubSel = node("select"); muxSubSel.setAttribute("aria-label", "Subtitle to mux");
         for (const s of v.subtitles) {
           const opt = node("option", (s.lang || "srt").toUpperCase() + " — " + s.name);
           opt.value = s.path;
           muxSubSel.append(opt);
         }
-        const muxModeSel = node("select");
+        const muxModeSel = node("select"); muxModeSel.setAttribute("aria-label", "Mux mode");
         for (const [mv, ml] of [
           ["mux_softsub", "Softsub (fast copy, toggleable)"],
           ["burn_hardsub", "Hardsub (burn into video)"]
@@ -1390,7 +1413,7 @@ function renderLibrary() {
       wmRange.oninput = () => { wmTimeIn.value = fmtSecShort(wmRange.value); };
       wmRange.onchange = () => triggerWmLoad(true, Number(wmRange.value));
 
-      const wmModeSel = node("select");
+      const wmModeSel = node("select"); wmModeSel.setAttribute("aria-label", "Removal method");
       for (const [val, txt] of [
         ["delogo", "Smart Inpaint (delogo — best for logos/text)"],
         ["blur", "Soft Blur (gblur — best for big banners)"],
@@ -1646,9 +1669,9 @@ function watchEditor(w) {
   const exc = watchInput("text", (f.exclude || []).join(", "), "Skip titles with", "wide");
   const mn = watchInput("number", f.min_minutes || "", "0");
   const mx = watchInput("number", f.max_minutes || "", "0");
-  const iv = node("select");
+  const iv = node("select"); iv.setAttribute("aria-label", "Check interval");
   for (const h of [6, 12, 24]) { const o = node("option", "Every " + h + "h"); o.value = String(h); if (h === w.interval_h) o.selected = true; iv.append(o); }
-  const sub = node("select");
+  const sub = node("select"); sub.setAttribute("aria-label", "Auto subtitles");
   for (const [v, t] of [["none", "Subtitles: None"], ["th", "Subtitles: Thai"], ["ja", "Subtitles: Japanese"]]) { const o = node("option", t); o.value = v; if (v === w.subtitle_mode) o.selected = true; sub.append(o); }
   const save = node("button", "Save", "primary"); save.type = "button";
   const cancel = node("button", "Cancel"); cancel.type = "button";
@@ -1723,6 +1746,14 @@ if ($("watch-add")) $("watch-add").onclick = async () => {
 };
 async function refresh() {
   if (!watchTimer && token) watchTimer = setTimeout(loadWatches, 1200); clearTimeout(timer);if(!token)return;const id=++readSeq;try{const data=await api("/api/queue");if(id===readSeq)render(data);}catch(error){if(id===readSeq)notice(error.message);}finally{if(token&&id===readSeq&&!document.hidden)timer=setTimeout(refresh,2000);}}
+// Close an open row menu when clicking elsewhere or pressing Escape.
+if (document.addEventListener) document.addEventListener("click", event => {
+  for (const open of document.querySelectorAll(".row-more[open]")) if (!open.contains(event.target)) open.open = false;
+});
+if (document.addEventListener) document.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  for (const open of document.querySelectorAll(".row-more[open]")) { open.open = false; const s = open.querySelector("summary"); if (s) s.focus(); }
+});
 // Polling stops while the page is hidden and catches up once when it is shown again.
 function onVisibility() {
   if (document.hidden) { for (const t of [timer, sysTimer, watchTimer, tasksTimer, libTimer, ppTimer]) clearTimeout(t); watchTimer = null; return; }
@@ -1812,19 +1843,7 @@ async function openFmPlayer(relPath) {
     if (typeof vid.play === "function") vid.play().catch(()=>{});
   } catch (e) { notice(e.message); }
 }
-async function downloadFmFile(relPath, filename) {
-  try {
-    notice("Preparing download: " + filename + "…", true);
-    const response = await fetch("/api/files/download", {method:"POST", cache:"no-store", credentials:"omit", headers:{"Authorization":authHeader(),"X-Requested-With":"fetch","Content-Type":"application/json"}, body:JSON.stringify({path:relPath})});
-    if (response.status === 401) { disconnect(); notice("Session expired. Sign in again."); return; }
-    if (!response.ok) { const err = await response.json().catch(()=>({})); throw new Error(err.error || "Download failed"); }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(()=>URL.revokeObjectURL(url), 10000);
-    notice("");
-  } catch (e) { notice(e.message); }
-}
+function downloadFmFile(relPath, filename) { return startDownload("/api/files/download-ticket", relPath, filename); }
 async function openFmEditor(relPath) {
   try {
     notice("");
@@ -1886,7 +1905,7 @@ function renderFiles() {
     const left = node("div", undefined, "fm-left");
     const chk = document.createElement("input");
     chk.type = "checkbox"; chk.className = "sel-chk";
-    chk.checked = fmSelected.has(e.path);
+    chk.checked = fmSelected.has(e.path); chk.setAttribute("aria-label", "Select " + e.name);
     chk.onchange = () => { if (chk.checked) fmSelected.add(e.path); else fmSelected.delete(e.path); updateFmBatchBar(); };
     const info = node("div"); info.style.minWidth = "0";
     const nameBtn = node("button", iconOf(e.kind) + " " + e.name, "fm-name-btn");
@@ -2145,7 +2164,7 @@ function renderPikPak() {
     if (item.kind !== "folder") {
       const pchk = document.createElement("input");
       pchk.type = "checkbox"; pchk.className = "sel-chk";
-      pchk.checked = ppSelected.has(item.id);
+      pchk.checked = ppSelected.has(item.id); pchk.setAttribute("aria-label", "Select " + item.name);
       pchk.onchange = () => { if (pchk.checked) ppSelected.add(item.id); else ppSelected.delete(item.id); updatePpBatchBar(); };
       nameRow.append(pchk);
     }

@@ -328,6 +328,16 @@ def _download(req, data, ctx):
     req._send_file(target)
 
 
+def _download_ticket(req, data, ctx):
+    if set(data) != {'path'} or not isinstance(data['path'], str):
+        raise ValueError('Expected only path')
+    target = resolve_safe_path(ctx.root, data['path'], must_exist=True)
+    if target.suffix.lower() not in (VIDEO_EXTENSIONS | SUBTITLE_EXTENSIONS):
+        raise ValueError('File type cannot be downloaded')
+    tok = ctx.issue_ticket(target, 'application/octet-stream', is_vtt=False)
+    req._send(200, {'url': f'/api/dl/{tok}', 'name': target.name})
+
+
 POST_ROUTES = {
     '/api/library/subtitle/read': _subtitle_read,
     '/api/library/subtitle/save': _subtitle_save,
@@ -346,4 +356,5 @@ POST_ROUTES = {
     '/api/library/move': _move,
     '/api/library/delete': _delete,
     '/api/library/download': _download,
+    '/api/library/download-ticket': _download_ticket,
 }

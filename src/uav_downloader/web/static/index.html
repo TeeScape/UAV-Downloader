@@ -33,14 +33,14 @@
 <div id="global-jobs" class="global-jobs" hidden aria-live="polite"></div>
 <div id="workspace">
 <section class="add-card"><div class="section-head head-tight"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m0 0-5-5m5 5 5-5M5 19h14"/></svg><span>Add Downloads</span></h2><span class="meta">Paste 1–100 video URLs (one per line)</span></div>
-<textarea id="urls" rows="3" placeholder="https://jable.tv/videos/… or https://rapidgator.net/file/…"></textarea>
+<textarea aria-label="Video URLs, one per line" id="urls" rows="3" placeholder="https://jable.tv/videos/… or https://rapidgator.net/file/…"></textarea>
 <div class="add-bar">
 <div class="add-opts">
-<select id="resolution" title="Video quality"><option value="highest">Quality: Highest</option><option value="1080">Quality: 1080p</option><option value="720">Quality: 720p</option><option value="480">Quality: 480p</option><option value="360">Quality: 360p</option><option value="lowest">Quality: Lowest</option></select>
-<select id="subtitle_mode" title="Auto AI Subtitles"><option value="none">Subtitles: None</option><option value="th">Subtitles: Thai (.th.srt)</option><option value="ja">Subtitles: Japanese (.ja.srt)</option><option value="en">Subtitles: English (.en.srt)</option><option value="zh">Subtitles: Chinese (.zh-TW.srt)</option></select>
+<select aria-label="Video quality" id="resolution" title="Video quality"><option value="highest">Quality: Highest</option><option value="1080">Quality: 1080p</option><option value="720">Quality: 720p</option><option value="480">Quality: 480p</option><option value="360">Quality: 360p</option><option value="lowest">Quality: Lowest</option></select>
+<select aria-label="Auto AI subtitles" id="subtitle_mode" title="Auto AI Subtitles"><option value="none">Subtitles: None</option><option value="th">Subtitles: Thai (.th.srt)</option><option value="ja">Subtitles: Japanese (.ja.srt)</option><option value="en">Subtitles: English (.en.srt)</option><option value="zh">Subtitles: Chinese (.zh-TW.srt)</option></select>
 <label class="toggle toggle-inline"><input id="organize_by_actress" type="checkbox" checked><span>Organize by actress</span></label>
-<select id="start_when" title="When to start downloading"><option value="now">Start: Now</option><option value="1">Start: In 1 hour</option><option value="3">Start: In 3 hours</option><option value="6">Start: In 6 hours</option><option value="at">Start: At time…</option></select>
-<input id="start_time" class="start-time" type="time" value="02:00" title="Start at (next occurrence, browser time)" hidden>
+<select aria-label="When to start downloading" id="start_when" title="When to start downloading"><option value="now">Start: Now</option><option value="1">Start: In 1 hour</option><option value="3">Start: In 3 hours</option><option value="6">Start: In 6 hours</option><option value="at">Start: At time…</option></select>
+<input aria-label="Start time" id="start_time" class="start-time" type="time" value="02:00" title="Start at (next occurrence, browser time)" hidden>
 </div>
 <button id="add" class="primary icon-btn" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add to Queue</span></button>
 </div>
@@ -58,10 +58,10 @@
 <div id="jobs"></div></section>
 <section id="watch-card" class="watch-card"><div class="section-head"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span>Watch Lists</span></h2><span id="watch-meta" class="meta">Auto-queue new uploads from an actress, tag or search page</span></div>
 <div class="watch-form">
-<input id="watch-url" type="url" placeholder="https://jable.tv/models/… or missav / supjav / hanime1 listing URL">
-<input id="watch-label" type="text" maxlength="80" placeholder="Label (optional)">
-<select id="watch-interval" title="Check every"><option value="6">Every 6h</option><option value="12">Every 12h</option><option value="24" selected>Every 24h</option></select>
-<select id="watch-sub" title="Auto subtitles"><option value="none">Subtitles: None</option><option value="th">Subtitles: Thai</option><option value="ja">Subtitles: Japanese</option></select>
+<input aria-label="Listing URL to watch" id="watch-url" type="url" placeholder="https://jable.tv/models/… or missav / supjav / hanime1 listing URL">
+<input aria-label="Watch label" id="watch-label" type="text" maxlength="80" placeholder="Label (optional)">
+<select aria-label="Check interval" id="watch-interval" title="Check every"><option value="6">Every 6h</option><option value="12">Every 12h</option><option value="24" selected>Every 24h</option></select>
+<select aria-label="Auto subtitles for new videos" id="watch-sub" title="Auto subtitles"><option value="none">Subtitles: None</option><option value="th">Subtitles: Thai</option><option value="ja">Subtitles: Japanese</option></select>
 <button id="watch-add" class="primary" type="button">Watch</button>
 </div>
 <div class="watch-form watch-filters">
@@ -75,7 +75,7 @@
 </div>
 <div id="library-view" hidden>
 <div class="lib-toolbar">
-<div class="lib-filters lib-filters-inline"><input id="lib-search" type="search" placeholder="Search code (ssis123), title, or actress…"><select id="lib-folder"><option value="">All folders</option></select><select id="lib-status-filter"><option value="">All statuses</option><option value="th">Has Thai Sub</option><option value="noth">No Thai Sub</option><option value="enhanced">Enhanced / Clean</option></select><select id="lib-tag-filter" title="Filter by tag"><option value="">All tags</option></select><select id="lib-sort"><option value="newest">Newest</option><option value="largest">Largest</option><option value="name">Name A–Z</option></select></div>
+<div class="lib-filters lib-filters-inline"><input aria-label="Search library" id="lib-search" type="search" placeholder="Search code (ssis123), title, or actress…"><select aria-label="Filter by folder" id="lib-folder"><option value="">All folders</option></select><select aria-label="Filter by subtitle status" id="lib-status-filter"><option value="">All statuses</option><option value="th">Has Thai Sub</option><option value="noth">No Thai Sub</option><option value="enhanced">Enhanced / Clean</option></select><select aria-label="Filter by tag" id="lib-tag-filter" title="Filter by tag"><option value="">All tags</option></select><select aria-label="Sort library" id="lib-sort"><option value="newest">Newest</option><option value="largest">Largest</option><option value="name">Name A–Z</option></select></div>
 <div class="actions">
 <div class="seg sub-view-seg" role="tablist" aria-label="Library view"><button id="lib-view-list" type="button" role="tab" class="active" aria-selected="true">List</button><button id="lib-view-grid" type="button" role="tab" aria-selected="false">Grid</button></div>
 <button id="lib-upload-toggle" type="button">+ Upload</button>
@@ -114,12 +114,12 @@
 <div id="lib-editor" class="sub-editor" hidden>
 <div class="section-head"><h3 id="lib-editor-title">Subtitle Editor</h3><div class="actions"><button id="lib-sub-save" class="primary" type="button">Save .srt</button><button id="lib-sub-download" type="button">Download .srt</button><button id="lib-sub-delete" class="danger" type="button">Delete .srt</button><button id="lib-sub-close" type="button">Close</button></div></div>
 <div class="sub-tools">
-<div class="sub-tool-group"><span class="meta">Shift:</span><button id="lib-sub-shift-m500" type="button">-0.5s</button><button id="lib-sub-shift-p500" type="button">+0.5s</button><input id="lib-sub-shift-ms" class="sub-ms-input" type="number" step="100" placeholder="ms"><button id="lib-sub-shift-apply" type="button">Apply</button></div>
-<div class="sub-tool-group"><input id="lib-sub-find" class="sub-find-input" type="text" placeholder="Find text…"><input id="lib-sub-replace" class="sub-find-input" type="text" placeholder="Replace with…"><button id="lib-sub-replace-apply" type="button">Replace All</button></div>
+<div class="sub-tool-group"><span class="meta">Shift:</span><button id="lib-sub-shift-m500" type="button">-0.5s</button><button id="lib-sub-shift-p500" type="button">+0.5s</button><input aria-label="Shift subtitles by milliseconds" id="lib-sub-shift-ms" class="sub-ms-input" type="number" step="100" placeholder="ms"><button id="lib-sub-shift-apply" type="button">Apply</button></div>
+<div class="sub-tool-group"><input aria-label="Find text" id="lib-sub-find" class="sub-find-input" type="text" placeholder="Find text…"><input aria-label="Replace with" id="lib-sub-replace" class="sub-find-input" type="text" placeholder="Replace with…"><button id="lib-sub-replace-apply" type="button">Replace All</button></div>
 </div>
 <div class="sub-view-bar"><div class="seg sub-view-seg" role="tablist"><button id="lib-sub-view-table" type="button" role="tab" class="active" aria-selected="true">Table</button><button id="lib-sub-view-raw" type="button" role="tab" aria-selected="false">Raw .srt</button></div><span id="lib-sub-count" class="meta"></span><label class="sub-follow"><input id="lib-sub-follow" type="checkbox" checked> Follow video</label></div>
 <div id="lib-sub-table" class="sub-table"></div>
-<textarea id="lib-sub-text" rows="14" spellcheck="false" hidden></textarea>
+<textarea aria-label="Subtitle text (SRT)" id="lib-sub-text" rows="14" spellcheck="false" hidden></textarea>
 </div>
 <div id="lib-batch" class="batch-bar" hidden>
 <span id="lib-batch-count" class="batch-count">0 selected</span>
@@ -127,14 +127,14 @@
 <button id="lib-b-clear" type="button">Clear</button>
 <button id="lib-b-mp4" class="primary" type="button">Convert → MP4</button>
 <button id="lib-b-sub" type="button">Thai Sub</button>
-<input id="lib-b-tag" class="batch-tag" type="text" maxlength="24" placeholder="Tag" list="lib-tag-list"><datalist id="lib-tag-list"></datalist>
+<input aria-label="Tag for selected videos" id="lib-b-tag" class="batch-tag" type="text" maxlength="24" placeholder="Tag" list="lib-tag-list"><datalist id="lib-tag-list"></datalist>
 <button id="lib-b-tag-add" type="button">Add tag</button>
 <button id="lib-b-tag-rm" type="button">Remove tag</button>
-<select id="lib-b-dest" class="batch-select"><option value="gdrive">Google Drive</option><option value="pikpak">PikPak</option><option value="both">Both Clouds</option></select>
+<select aria-label="Cloud destination for selected videos" id="lib-b-dest" class="batch-select"><option value="gdrive">Google Drive</option><option value="pikpak">PikPak</option><option value="both">Both Clouds</option></select>
 <button id="lib-b-cloud" type="button">Send to Cloud</button>
 <button id="lib-b-del" class="danger" type="button">Delete Selected</button>
 </div>
-<div class="subsearch-bar"><input id="lib-sub-q" type="search" maxlength="80" placeholder="Search inside subtitles — a line someone says (Thai or Japanese)…"><select id="lib-sub-lang" title="Subtitle language"><option value="">All languages</option><option value="th">Thai</option><option value="ja">Japanese</option><option value="en">English</option><option value="zh">Chinese</option></select><button id="lib-sub-go" type="button">Search subtitles</button></div>
+<div class="subsearch-bar"><input aria-label="Search inside subtitles" id="lib-sub-q" type="search" maxlength="80" placeholder="Search inside subtitles — a line someone says (Thai or Japanese)…"><select aria-label="Subtitle language" id="lib-sub-lang" title="Subtitle language"><option value="">All languages</option><option value="th">Thai</option><option value="ja">Japanese</option><option value="en">English</option><option value="zh">Chinese</option></select><button id="lib-sub-go" type="button">Search subtitles</button></div>
 <div id="lib-subresults" class="subres" hidden></div>
 <div id="lib-list"></div>
 </div>
@@ -146,8 +146,8 @@
 <div id="fm-up-wrap" hidden><p id="fm-up-status" class="meta"></p><progress id="fm-up-progress" value="0" max="100"></progress></div>
 <nav id="fm-crumbs" class="crumbs" aria-label="Folder path"></nav>
 <div class="fm-filters">
-<input id="fm-search" type="search" placeholder="Filter files and folders in this directory…">
-<select id="fm-sort"><option value="name">Sort: Name (A→Z)</option><option value="size">Sort: Largest first</option><option value="mtime">Sort: Newest first</option></select>
+<input aria-label="Filter files in this folder" id="fm-search" type="search" placeholder="Filter files and folders in this directory…">
+<select aria-label="Sort files" id="fm-sort"><option value="name">Sort: Name (A→Z)</option><option value="size">Sort: Largest first</option><option value="mtime">Sort: Newest first</option></select>
 <label class="toggle toggle-inline"><input id="fm-hidden" type="checkbox"><span>Show hidden</span></label>
 </div>
 <div id="fm-player" class="player-box" hidden>
@@ -156,7 +156,7 @@
 </div>
 <div id="fm-editor" class="sub-editor" hidden>
 <div class="section-head"><h3 id="fm-editor-title">File Editor</h3><div class="actions"><button id="fm-ed-save" class="primary" type="button">Save</button><button id="fm-ed-dl" type="button">Download</button><button id="fm-ed-close" type="button">Close</button></div></div>
-<textarea id="fm-ed-text" rows="16" spellcheck="false"></textarea>
+<textarea aria-label="File contents" id="fm-ed-text" rows="16" spellcheck="false"></textarea>
 </div>
 <div id="fm-batch" class="batch-bar" hidden>
 <span id="fm-batch-count" class="batch-count">0 selected</span>
@@ -224,9 +224,9 @@
 <div class="actions"><button id="hist-refresh" type="button">Refresh</button><button id="hist-csv" type="button">Export CSV</button><button id="hist-clear" class="danger" type="button">Clear Log</button></div></div>
 <p id="hist-stats" class="meta">Loading history…</p>
 <div class="hist-filters">
-<input id="hist-search" type="search" placeholder="Search filename, URL, or detail…">
-<select id="hist-kind"><option value="">All types</option><option value="download">Web Download</option><option value="pikpak">PikPak Pull</option><option value="upload">Browser Upload</option><option value="convert">Convert MP4</option><option value="subtitle">AI Subtitle</option><option value="enhance">AI Enhance</option><option value="export">Cloud Export</option><option value="cleanup">Temp Cleanup</option><option value="watch">Watch List</option><option value="admin">Admin</option></select>
-<select id="hist-status"><option value="">All statuses</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select>
+<input aria-label="Search history" id="hist-search" type="search" placeholder="Search filename, URL, or detail…">
+<select aria-label="Filter by kind" id="hist-kind"><option value="">All types</option><option value="download">Web Download</option><option value="pikpak">PikPak Pull</option><option value="upload">Browser Upload</option><option value="convert">Convert MP4</option><option value="subtitle">AI Subtitle</option><option value="enhance">AI Enhance</option><option value="export">Cloud Export</option><option value="cleanup">Temp Cleanup</option><option value="watch">Watch List</option><option value="admin">Admin</option></select>
+<select aria-label="Filter by status" id="hist-status"><option value="">All statuses</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select>
 </div>
 <div id="hist-list"></div>
 </section>

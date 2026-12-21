@@ -12,7 +12,7 @@ from uav_downloader.web import routes_admin, routes_core, routes_files, routes_g
 HTML, JS, CSS = ui.HTML, ui.JS, ui.CSS
 # Routes handled inline in server.py rather than through a route table.
 INLINE_ROUTES = {'/api/library/upload', '/api/files/upload'}
-TICKET_PREFIXES = ('/api/cover/', '/api/frame/', '/api/stream/')
+TICKET_PREFIXES = ('/api/cover/', '/api/frame/', '/api/stream/', '/api/dl/')
 
 
 def _server_routes():

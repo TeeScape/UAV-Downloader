@@ -508,3 +508,39 @@ def test_converted_copies_are_marked_and_leave_sidecars(tmp_path):
     assert (folder / 'x-1.th.srt').exists() and (folder / 'x-1.info.json').exists()
     delete_library_item(tmp_path, 'A/x-1.mp4', include_sidecars=True)
     assert not (folder / 'x-1.th.srt').exists()
+
+
+def test_download_ticket_streams_file_as_attachment(lib_web):
+    base, dl = lib_web
+    auth = {"Authorization": "Bearer " + TOKEN}
+    folder = dl / "Yua Mikami"
+    folder.mkdir()
+    payload = b"\x00video-bytes" * 5000
+    (folder / "ABC-123.mp4").write_bytes(payload)
+
+    # Asking for a ticket needs auth; collecting the file does not (the ticket is the capability).
+    assert _req(base, "/api/library/download-ticket", {"path": "Yua Mikami/ABC-123.mp4"})[0] == 401
+    status, _, raw = _req(base, "/api/library/download-ticket", {"path": "Yua Mikami/ABC-123.mp4"}, **auth)
+    assert status == 200
+    info = json.loads(raw)
+    assert info["name"] == "ABC-123.mp4" and info["url"].startswith("/api/dl/")
+    status, headers, body = _req(base, info["url"])
+    assert status == 200 and body == payload
+    assert headers["Content-Disposition"].startswith("attachment; filename*=UTF-8''ABC-123.mp4")
+    assert headers["Content-Length"] == str(len(payload))
+
+    # Unknown tickets, paths outside the library and unsupported types are refused.
+    assert _req(base, "/api/dl/not-a-ticket")[0] == 404
+    assert _req(base, "/api/library/download-ticket", {"path": "../etc/passwd"}, **auth)[0] == 400
+    (folder / "notes.txt").write_text("x")
+    assert _req(base, "/api/library/download-ticket", {"path": "Yua Mikami/notes.txt"}, **auth)[0] == 400
+
+
+def test_files_download_ticket(lib_web):
+    base, dl = lib_web
+    auth = {"Authorization": "Bearer " + TOKEN}
+    (dl / "notes.txt").write_text("hello")
+    status, _, raw = _req(base, "/api/files/download-ticket", {"path": "notes.txt"}, **auth)
+    assert status == 200
+    assert _req(base, json.loads(raw)["url"])[2] == b"hello"
+    assert _req(base, "/api/files/download-ticket", {"path": "missing.txt"}, **auth)[0] == 404

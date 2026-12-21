@@ -16,6 +16,7 @@ class RouteContext:
     root: Path
     pikpak_runner: object
     lib_tags: object = None  # LibraryTags: keeps tags on rename/move
+    issue_ticket: object = None  # one-time download tickets, served by GET /api/dl/<ticket>
 
 
 def _files_ls(req, data, ctx):
@@ -86,6 +87,14 @@ def _files_download(req, data, ctx):
     req._send_file(target)
 
 
+def _files_download_ticket(req, data, ctx):
+    target = filemanager_mod.resolve_entry(ctx.root, _only_path(data), must_exist=True, allow_root=False)
+    if not target.is_file():
+        raise ValueError('Only regular files can be downloaded')
+    tok = ctx.issue_ticket(target, 'application/octet-stream', is_vtt=False)
+    req._send(200, {'url': f'/api/dl/{tok}', 'name': target.name})
+
+
 def _pikpak_ls(req, data, ctx):
     if not set(data) <= {'folder', 'token'}:
         raise ValueError('Expected optional folder and token')
@@ -124,6 +133,7 @@ POST_ROUTES = {
     '/api/files/read': _files_read,
     '/api/files/save': _files_save,
     '/api/files/download': _files_download,
+    '/api/files/download-ticket': _files_download_ticket,
     '/api/pikpak/ls': _pikpak_ls,
     '/api/pikpak/pull': _pikpak_pull,
 }

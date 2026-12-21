@@ -343,7 +343,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         }
         return payload
 
-    route_ctx = routes_files.RouteContext(root=queue.root, pikpak_runner=pikpak_runner, lib_tags=lib_tags)
+    route_ctx = routes_files.RouteContext(root=queue.root, pikpak_runner=pikpak_runner, lib_tags=lib_tags,
+                                          issue_ticket=_issue_ticket)
     library_ctx = routes_library.LibraryContext(
         root=queue.root, subtitle_runner=subtitle_runner, groq_store=groq_store,
         translator_store=translator_store, enhance_runner=enhance_runner,
@@ -600,6 +601,17 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         except (BrokenPipeError, ConnectionResetError):
                             break
                         remaining -= len(chunk)
+            elif self.path.startswith('/api/dl/'):
+                ticket = self.path[len('/api/dl/'):]
+                with stream_lock:
+                    entry = stream_tickets.get(ticket)
+                if not entry or entry[3] < time.monotonic() or entry[2] or not entry[0].is_file():
+                    self._send(404, {'error': 'Download expired or not found'})
+                    return
+                try:
+                    self._send_file(entry[0])
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
             else:
                 self._send(404, {'error': 'Not found'})
 
