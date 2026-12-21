@@ -48,8 +48,23 @@ def test_js_avoids_html_injection_and_dynamic_code(pattern):
 
 
 def test_static_assets_are_referenced_without_query_or_fragment():
-    refs = re.findall(r'''(?:href|src)\s*=\s*["'](/app\.(?:css|js)[^"']*)["']''', HTML)
-    assert sorted(refs) == ['/app.css', '/app.js']
+    refs = re.findall(r'''(?:href|src)\s*=\s*["'](/(?:app\.css|js/[^"']*))["']''', HTML)
+    assert refs == ['/app.css'] + list(ui.JS_FILES)
+    assert not re.search(r'''(?:href|src)\s*=\s*["']/(?:app\.css|js/)[^"']*[?#]''', HTML)
+
+
+def test_script_modules_load_in_order_and_are_all_deferred():
+    # The modules share one global scope, so index.html must load them in JS_ORDER, deferred
+    # (deferred scripts run in document order), with core first and session (auto-connect) last.
+    tags = re.findall(r'<script\b[^>]*>', HTML)
+    assert tags == [f'<script src="/js/{name}.js" defer>' for name in ui.JS_ORDER]
+    assert ui.JS_ORDER[0] == 'core' and ui.JS_ORDER[-1] == 'session'
+
+
+@pytest.mark.parametrize('path', list(ui.JS_FILES))
+def test_every_script_module_is_strict_and_nonempty(path):
+    assert ui.JS_FILES[path].startswith('"use strict";\n')
+    assert len(ui.JS_FILES[path].splitlines()) > 20
 
 
 def test_browser_token_lifetime_is_one_year():
@@ -103,9 +118,9 @@ def test_every_api_path_in_the_ui_has_a_server_route():
 _EMOJI = re.compile('[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u27BF\u2B50\u2B06\u2B07\u23F8\u23F9]')
 
 
-@pytest.mark.parametrize('name,source', [('index.html', HTML), ('app.js', JS)])
+@pytest.mark.parametrize('name,source', [('index.html', HTML), ('js/*.js', JS)])
 def test_ui_has_no_emoji(name, source):
-    # Icons are inline SVG built by icon() in app.js; emoji render differently per OS and break the look.
+    # Icons are inline SVG built by icon() in js/core.js; emoji render differently per OS and break the look.
     found = sorted(set(_EMOJI.findall(source)))
     assert not found, f'emoji in {name}: {found}'
 

@@ -116,7 +116,8 @@ def main():
             status, headers, body = expect_status(request(base, '/'), 200)
             assert b'UAV Downloader Web' in body and token.encode() not in body
             assert "frame-ancestors 'none'" in headers['Content-Security-Policy']
-            expect_status(request(base, '/app.js'), 200)
+            for script in ('core', 'library', 'session'):
+                expect_status(request(base, f'/js/{script}.js'), 200)
             expect_status(request(base, '/app.css'), 200)
             expect_status(request(base, '/api/queue'), 401)
             expect_status(request(base, '/api/queue', token + 'wrong'), 401)

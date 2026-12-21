@@ -8,6 +8,7 @@ from urllib.error import HTTPError
 
 import pytest
 
+from uav_downloader.web import ui
 from uav_downloader.web.queue import QueueManager, run_download, validate_job
 from uav_downloader.web.server import make_server, validate_token
 
@@ -338,7 +339,12 @@ def test_ui_is_static_safe_and_no_secret_persistence(web):
     status, headers, body = request(base, '/')
     assert status == 200 and b'UAV Downloader Web' in body
     assert headers['Content-Security-Policy'].startswith("default-src 'self'")
-    js = request(base, '/app.js')[2]
+    js = b''
+    for path in ui.JS_FILES:
+        status, js_headers, body_js = request(base, path)
+        assert status == 200 and js_headers['Content-Type'].startswith('text/javascript')
+        js += body_js
+    assert request(base, '/app.js')[0] == 404
     for forbidden in (b'innerHTML', b'eval('):
         assert forbidden not in js
     assert b'AUTH_TTL_MS = 365 * 24 * 60 * 60 * 1000' in js

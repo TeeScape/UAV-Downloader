@@ -24,9 +24,17 @@ trap 'rm -rf "$TMP"' EXIT
 step "Python syntax (src/uav_downloader/web)"
 "$PY" -m compileall -q src/uav_downloader/web
 
-step "Served JavaScript parses (node --check)"
-"$PY" -c "import sys; from uav_downloader.web import ui; open(sys.argv[1], 'w', encoding='utf-8').write(ui.JS)" "$TMP/app.js"
-node --check "$TMP/app.js"
+step "Served JavaScript parses (node --check, each module and the joined bundle)"
+"$PY" - "$TMP" <<'PYEOF'
+import sys
+from pathlib import Path
+from uav_downloader.web import ui
+tmp = Path(sys.argv[1])
+for path, text in ui.JS_FILES.items():
+    (tmp / Path(path).name).write_text(text, encoding='utf-8')
+(tmp / 'bundle.js').write_text(ui.JS, encoding='utf-8')
+PYEOF
+for f in "$TMP"/*.js; do node --check "$f"; done
 
 step "Web, UI contract, 123av and Thai subtitle tests"
 "$PY" -m pytest -q -p no:cacheprovider \

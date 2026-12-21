@@ -51,7 +51,7 @@ from . import routes_core
 from . import routes_get
 from . import routes_files
 from . import routes_library
-from .ui import HTML, CSS, JS, FAVICON_SVG
+from .ui import HTML, CSS, JS_FILES, FAVICON_SVG
 
 MAX_BODY = 256 * 1024
 MAX_SUBTITLE_BODY = MAX_SUBTITLE_BYTES + 4096
@@ -510,7 +510,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                 return
             static = {'/': (HTML, 'text/html; charset=utf-8'),
                       '/app.css': (CSS, 'text/css; charset=utf-8'),
-                      '/app.js': (JS, 'text/javascript; charset=utf-8'),
+                      **{path: (text, 'text/javascript; charset=utf-8')
+                         for path, text in JS_FILES.items()},
                       '/favicon.svg': (FAVICON_SVG, 'image/svg+xml; charset=utf-8'),
                       '/favicon.ico': (FAVICON_SVG, 'image/svg+xml; charset=utf-8')}
             if self.path in static:

@@ -1,0 +1,188 @@
+"use strict";
+function render(data) {
+  const view=JSON.stringify(data);
+  if(view===lastView)return;
+  if($("dl-badge")){const n=(data.jobs||[]).filter(j=>j.status==="running"||j.status==="pending"||j.status==="cancelling").length;$("dl-badge").textContent=String(n);$("dl-badge").hidden=!n;}
+  $("halted").hidden=!data.halted;
+  if($("disk-wait")){const dw=data.disk_wait;$("disk-wait").hidden=!dw;if(dw&&$("disk-wait-text")){const gb=b=>(Number(b)/1073741824).toFixed(1);$("disk-wait-text").textContent=`Low disk space: ${gb(dw.free_bytes)} GB free, below the ${gb(dw.floor_bytes)} GB floor. New downloads are on hold and start again on their own once space is freed.`;}}
+  const container=$("jobs"), fragment=document.createDocumentFragment();
+  const openLogs=new Set(), active=document.activeElement;
+  let focusedJob=null, focusedControl=null;
+  for(const card of container.querySelectorAll(".job")) {
+    if(card.querySelector("details").open)openLogs.add(card.dataset.jobId);
+    if(card.contains(active)) {focusedJob=card.dataset.jobId;focusedControl=active.dataset.control;}
+  }
+  if(!data.jobs.length) fragment.append(node("p","Your queue is empty. Add a video URL to begin.","hint"));
+  for(const job of data.jobs) {
+    const card=node("article",undefined,"job"), head=node("div",undefined,"job-head");
+    card.dataset.jobId=job.id;
+    const scheduled=job.status==="pending"&&job.start_at>0;
+    const title=node("p",job.url,"job-url"), label=scheduled?"Scheduled":(labels[job.status]||job.status);
+    head.append(title,node("span",label,"status "+(scheduled?"scheduled":job.status)));card.append(head);
+    if(Array.isArray(job.actresses)&&job.actresses.length){const tags=node("div");for(const a of job.actresses)tags.append(node("span",a,"actress-tag"));card.append(tags);}
+    const progress=node("progress");progress.setAttribute("aria-label","Download progress");progress.max=job.total||1;if(job.total)progress.value=Math.min(job.done,job.total);else if(job.status!=="running")progress.value=job.status==="completed"?1:0;
+    const stopped=["failed","interrupted","cancelled"].includes(job.status);
+    if(stopped&&!job.total)progress.hidden=true;
+    card.append(progress);
+    const count=job.total ? Math.floor(job.done)+" / "+Math.floor(job.total)+" "+job.unit : (job.status==="failed"||job.status==="interrupted" ? "No progress" : scheduled ? "Starts " + fmtTime(job.start_at) : job.status==="completed" ? "Done" : job.status==="queued" ? "Queued" : "Waiting for source/progress");
+    const retryNote = (job.status === "failed" && job.next_retry_at > 0) ? (" · Auto-retry #" + (job.retry_count || 1) + "/" + (job.max_retries || 5) + " at " + fmtTime(job.next_retry_at)) : "";
+    const speed=job.status==="running" ? " · "+(job.speed_bps/1048576).toFixed(2)+" MiB/s" : "";
+    card.append(node("p",count+speed+" · "+job.resolution+retryNote,"meta"));
+    // The reason is the newest log line that is not a bare status word or a retry note.
+    const lastLog=(Array.isArray(job.logs) ? job.logs.slice().reverse().map(String).find(l=>l&&!(l in labels)&&l!==job.status&&!l.startsWith("Auto-retry")) : "")||"";
+    if((job.status==="failed"||job.status==="interrupted")&&lastLog)card.append(node("p",lastLog,"job-error"));
+    const actions=node("div",undefined,"actions");
+    if(scheduled) {const nowBtn=node("button","Start now");nowBtn.dataset.control="start-now";nowBtn.onclick=()=>action("/api/start-now",{id:job.id});actions.append(nowBtn);}
+    if(["pending","running"].includes(job.status)) {const button=node("button","Cancel");button.dataset.control="cancel";button.onclick=()=>action("/api/cancel",{id:job.id});actions.append(button);}
+    if(["failed","cancelled","interrupted","completed"].includes(job.status)) {const button=node("button","Retry");button.dataset.control="retry";button.onclick=()=>action("/api/retry",{id:job.id});actions.append(button);const remBtn=node("button","Remove");remBtn.dataset.control="remove";remBtn.onclick=()=>action("/api/remove",{id:job.id});actions.append(remBtn);}
+    if(job.status==="failed" && job.next_retry_at > 0) {const stopBtn=node("button","Stop auto-retry");stopBtn.dataset.control="stop-retry";stopBtn.onclick=()=>action("/api/cancel",{id:job.id});actions.append(stopBtn);}
+    card.append(actions);
+    const details=node("details"), summary=node("summary","Event log");
+    details.open=openLogs.has(job.id);summary.dataset.control="log";
+    details.append(summary,node("pre",job.logs.join("\n")));card.append(details);fragment.append(card);
+  }
+  container.replaceChildren(fragment);
+  lastView=view;
+  if(focusedJob) {
+    const card=Array.from(container.querySelectorAll(".job")).find(item=>item.dataset.jobId===focusedJob);
+    if(card) {
+      const target=Array.from(card.querySelectorAll("[data-control]")).find(item=>item.dataset.control===focusedControl);
+      (target||card.querySelector("summary")).focus({preventScroll:true});
+    }
+  }
+}
+function renderTaskBanner(el, text, isErr, cancelKind, pct, preview) {
+  if (!el) return;
+  if (!text) { el.hidden = true; el.replaceChildren(); return; }
+  el.hidden = false;
+  el.className = isErr ? "sub-banner error" : "sub-banner";
+  const top = node("div", undefined, "b-top");
+  top.append(node("span", text));
+  if (cancelKind) {
+    const btn = node("button", "Cancel", "danger");
+    btn.type = "button";
+    btn.onclick = async () => {
+      // Cancel stops the running task AND clears everything queued behind it.
+      const queued = / \(\+\d+ queued\)/.test(text);
+      if (!confirm(queued ? "Stop the running task and clear its whole queue?" : "Stop the running task?")) return;
+      try {
+        await api("/api/library/cancel", {kind: cancelKind});
+        refreshSystem();
+        if (cancelKind === "pikpak") refreshPikPakStatus();
+        else refreshLibrary();
+      } catch (e) { notice(e.message); }
+    };
+    top.append(btn);
+  }
+  const parts = [top];
+  if (pct !== undefined && pct !== null && !isErr) {
+    const bar = node("div", undefined, "b-bar");
+    const fill = node("div", undefined, "b-fill");
+    fill.style.width = Math.max(0, Math.min(100, Number(pct || 0))) + "%";
+    bar.append(fill);
+    parts.push(bar);
+  }
+  if (Array.isArray(preview) && preview.length) {
+    const pbox = node("div", undefined, "b-preview");
+    for (const pair of preview) {
+      const ln = node("div", undefined, "b-prev-line");
+      ln.append(node("span", pair.src || "", "b-prev-src"), node("span", "→", "meta"), node("span", pair.dst || "", "b-prev-dst"));
+      pbox.append(ln);
+    }
+    parts.push(pbox);
+  }
+  el.replaceChildren(...parts);
+}
+function updateLibBatchBar() {
+  const bar = $("lib-batch"), cnt = $("lib-batch-count");
+  if (!bar || !cnt) return;
+  const n = libSelected.size;
+  bar.hidden = n === 0 && !libBatchBusy;
+  if (!libBatchBusy) cnt.textContent = n + " selected";
+}
+function updatePpBatchBar() {
+  const bar = $("pp-batch"), cnt = $("pp-batch-count");
+  if (!bar || !cnt) return;
+  const n = ppSelected.size;
+  bar.hidden = n === 0;
+  cnt.textContent = n + " selected";
+}
+$("up-btn").onclick=()=>{
+  const file=$("up-file").files && $("up-file").files[0];
+  if(!file){notice("Please select a video file to upload");return;}
+  const btn=$("up-btn"), prog=$("up-progress"), status=$("up-status");
+  btn.disabled=true; prog.hidden=false; prog.value=0; notice("");
+  status.textContent="Uploading " + file.name + " (" + fmtBytes(file.size) + ")…";
+  const xhr=new XMLHttpRequest();
+  xhr.open("POST","/api/library/upload",true);
+  xhr.setRequestHeader("Authorization",authHeader());
+  xhr.setRequestHeader("X-Requested-With","fetch");
+  xhr.setRequestHeader("Content-Type","application/octet-stream");
+  xhr.setRequestHeader("X-Filename",encodeURIComponent(file.name));
+  xhr.setRequestHeader("X-Folder",encodeURIComponent($("up-folder").value.trim()));
+  xhr.setRequestHeader("X-Subtitle-Mode",$("up-sub").value);
+  xhr.upload.onprogress=ev=>{ if(ev.lengthComputable){ const pct=Math.round((ev.loaded/ev.total)*100); prog.value=pct; status.textContent="Uploading: " + pct + "% (" + fmtBytes(ev.loaded) + " / " + fmtBytes(ev.total) + ")"; } };
+  xhr.onload=()=>{
+    btn.disabled=false; prog.hidden=true;
+    if(xhr.status===401){disconnect();notice("Session expired. Sign in again.");return;}
+    let res={}; try{res=JSON.parse(xhr.responseText||"{}");}catch(_){}
+    if(xhr.status>=200&&xhr.status<300){
+      $("up-file").value=""; status.textContent="Uploaded: " + (res.uploaded || file.name);
+      if(res.library){ libData=res.library; renderLibrary(); }
+      if($("up-sub").value!=="none") refreshLibrary();
+    }else{ status.textContent=""; notice(res.error||"Upload failed"); }
+  };
+  xhr.onerror=()=>{btn.disabled=false;prog.hidden=true;status.textContent="";notice("Upload network error");};
+  xhr.send(file);
+};
+function scheduleStartAt() {
+  const w = $("start_when") ? $("start_when").value : "now";
+  if (w === "now") return 0;
+  if (w === "at") {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(($("start_time") && $("start_time").value) || "");
+    if (!m) throw new Error("Pick a start time");
+    const d = new Date(); d.setHours(+m[1], +m[2], 0, 0);
+    if (d.getTime() <= Date.now() + 30000) d.setDate(d.getDate() + 1);
+    return Math.floor(d.getTime() / 1000);
+  }
+  return Math.floor(Date.now() / 1000) + Number(w) * 3600;
+}
+if ($("start_when")) $("start_when").onchange = () => { if ($("start_time")) $("start_time").hidden = $("start_when").value !== "at"; };
+$("add").onclick=async()=>{
+  const urls=$("urls").value.split(/\r?\n/).map(value=>value.trim().replace(/^http:\/\/((?:www\.)?supjav\.com\/)/i,"https://$1")).filter(Boolean);
+  if(!urls.length||urls.length>100){notice("Enter 1 to 100 URLs");return;}
+  if(busy)return;
+  const active=session;
+  busy=true;
+  try{
+    const autoEnh=$("auto_enhance")?$("auto_enhance").value:"none";
+    const autoMux=$("auto_mux")?$("auto_mux").value:"none";
+    const autoExp=$("auto_export")?$("auto_export").value:"none";
+    const delAfter=$("delete_after_export")?$("delete_after_export").checked:false;
+    const startAt=scheduleStartAt();
+    const res=await api("/api/queue",{jobs:urls.map(url=>({url,resolution:$("resolution").value,max_workers:Number($("workers").value),speed_limit_mib:Number($("limit").value),organize_by_actress:$("organize_by_actress").checked,subtitle_mode:$("subtitle_mode").value,auto_enhance:autoEnh,auto_mux:autoMux,auto_export:autoExp,delete_after_export:delAfter,start_at:startAt}))});
+    if(active!==session)return;
+    const added=Array.isArray(res.jobs)?res.jobs:[];
+    const dups=Array.isArray(res.duplicates)?res.duplicates:[];
+    if(added.length) await refresh();
+    if(dups.length){
+      const dupMsg=dups.map(d=>d.reason||d.url).join(" | ");
+      if(added.length){
+        notice("Added " + added.length + " video(s) · Skipped " + dups.length + " duplicate(s): " + dupMsg, false);
+      }else{
+        notice("Duplicate file — not downloaded: " + dupMsg, false);
+      }
+      $("urls").value=dups.map(d=>d.url).join("\n");
+    }else{
+      $("urls").value="";
+      notice("Added " + added.length + (added.length === 1 ? " video" : " videos") + " to queue" + (startAt ? " · starts " + fmtTime(startAt) : ""), true);
+    }
+  }catch(error){
+    if(active===session)notice(error.message);
+  }finally{
+    if(active===session)busy=false;
+  }
+};
+$("clear").onclick=()=>action("/api/clear",{});
+if ($("clear-failed")) $("clear-failed").onclick=()=>action("/api/clear-failed",{},"Cleared failed jobs");
+$("resume").onclick=()=>{if(confirm("Have you checked disk health and free space?"))action("/api/resume",{});};

@@ -28,7 +28,8 @@ For the full chronological development log and module inventory, see [docs/MEMOR
    (zsh syntax; in bash use `read -rsp "Admin password: " UAV_PW`.) Forgot the password → set `UAV_WEB_PASSWORD` + `UAV_WEB_RESET_AUTH=1` in `.env`, restart once, then remove `UAV_WEB_RESET_AUTH`.
 3. **Strict Web UI & CSP Invariants (`src/uav_downloader/web/ui.py`):**
    - `Content-Security-Policy` enforces `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'` — **NEVER use inline `style="..."` attributes in HTML** (CSP silently blocks them!), **NEVER use `data:` or `blob:` URLs for `<img>`**, and **NEVER use `innerHTML` or `eval(`**.
-   - **NEVER add `?` or `#` query strings** to `/app.css` or `/app.js` (`server.py` rejects `?`/`#` in paths; `/app.css` & `/app.js` already send `Cache-Control: no-store`).
+   - **NEVER add `?` or `#` query strings** to `/app.css` or any `/js/*.js` (`server.py` rejects `?`/`#` in paths; they already send `Cache-Control: no-store`).
+   - **The UI script is 13 classic scripts in `src/uav_downloader/web/static/js/`** (`core system tasks admin queue player library subtitles watch files history pikpak session`) sharing one global scope. Load order lives in `ui.JS_ORDER` and must match the `<script defer>` tags in `index.html` (`core` first, `session` last because it auto-connects on load). Load-time statements may only reference functions declared in the same or an earlier module; `ui.JS` is all modules joined, which is what the contract tests and DOM harness inspect.
    - Preserve `AUTH_TTL_MS = 365 * 24 * 60 * 60 * 1000` (1-year browser token persistence), English-only UI (no language switcher), no footer, macOS Sonoma/Sequoia native styling.
    - Guard all optional DOM IDs with `if ($("..."))` and keep queue DOM rendering (`render()`, `#jobs`, `.job`, `details`, `summary`) compatible with `tests/web_ui_dom_harness.cjs`.
 4. **Secret files in `state/`** (`groq_settings.json`, `translation_llm.json`, `notify.json`) must always be written atomically with `chmod 600` on POSIX and masked in API responses.
@@ -41,8 +42,8 @@ Run before every deploy:
 scripts/verify.sh          # Python syntax, node --check on the served JS, web + UI contract tests
 scripts/verify.sh --full   # then the whole suite
 ```
-`tests/test_web_ui_contract.py` enforces the CSP/DOM rules in section 2.3 and that every `/api/...` path in `app.js` has a server route.
-Full repository suite (as of 2026-12-22): **1,811 passed**, 6 skipped, 0 failures (`verify.sh --full` exits 0). `scripts/verify.sh` alone runs **276** tests.
+`tests/test_web_ui_contract.py` enforces the CSP/DOM rules in section 2.3 and that every `/api/...` path in `js/*.js` has a server route and that `index.html` loads the modules in `JS_ORDER`.
+Full repository suite (as of 2026-12-22): **1,825 passed**, 6 skipped, 0 failures (`verify.sh --full` exits 0). `scripts/verify.sh` alone runs **290** tests.
 
 ## 4. Key Architecture Summary
 

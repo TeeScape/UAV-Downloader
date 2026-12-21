@@ -14,4 +14,12 @@ _STATIC_DIR = Path(__file__).with_name('static')
 
 HTML = (_STATIC_DIR / 'index.html').read_text(encoding='utf-8')
 CSS = (_STATIC_DIR / 'app.css').read_text(encoding='utf-8')
-JS = (_STATIC_DIR / 'app.js').read_text(encoding='utf-8')
+# The UI script is split by feature into classic scripts that share one global scope.
+# Order matters: index.html loads them with ``defer`` in this order, ``core`` first and
+# ``session`` (which connects on load) last.
+JS_ORDER = ('core', 'system', 'tasks', 'admin', 'queue', 'player', 'library',
+            'subtitles', 'watch', 'files', 'history', 'pikpak', 'session')
+JS_FILES = {f'/js/{name}.js': (_STATIC_DIR / 'js' / f'{name}.js').read_text(encoding='utf-8')
+            for name in JS_ORDER}
+# All modules joined in load order: what tests, the DOM harness and verify.sh inspect.
+JS = '\n'.join(JS_FILES.values())
