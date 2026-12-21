@@ -38,10 +38,10 @@ For the full chronological development log and module inventory, see [docs/MEMOR
 
 Run before every deploy:
 ```bash
-.venv/bin/python -c "from uav_downloader.web import ui; open('/tmp/uav_ui_check.js','w').write(ui.JS)" \
-  && node --check /tmp/uav_ui_check.js && rm -f /tmp/uav_ui_check.js \
-  && .venv/bin/python -m pytest tests/test_site_123av.py tests/test_web_*.py tests/test_subtitles_thai.py -q
+scripts/verify.sh          # Python syntax, node --check on the served JS, web + UI contract tests
+scripts/verify.sh --full   # then the whole suite
 ```
+`tests/test_web_ui_contract.py` enforces the CSP/DOM rules in section 2.3 and that every `/api/...` path in `app.js` has a server route.
 Full repository suite (as of 2026-12-09): **1,629 passed** (`113 passed` in web + 123av + Thai subtitle tests).
 
 ## 4. Key Architecture Summary

@@ -17,6 +17,7 @@
 - Reset a forgotten password: add `UAV_WEB_PASSWORD=<new>` and `UAV_WEB_RESET_AUTH=1` to `.env`, `systemctl restart uav-downloader`, then remove `UAV_WEB_RESET_AUTH` (otherwise every restart discards UI-set credentials).
 
 ## Redeploy
+First run `scripts/verify.sh` (add `--full` for the whole suite), and do the job check above.
 ```bash
 rsync -az --delete \
   --exclude '.venv/' \
@@ -28,7 +29,11 @@ rsync -az --delete \
   --exclude '*.pyc' \
   --exclude '.pytest_cache/' \
   --exclude '.env' \
+  --exclude '*.log' \
+  --exclude '.DS_Store' \
   -e "ssh -i ~/.ssh/id_ed25519" \
   ./ root@217.216.111.91:/home/deploy/uav-downloader/app/ \
 && ssh -i ~/.ssh/id_ed25519 root@217.216.111.91 "systemctl restart uav-downloader"
 ```
+
+rsync runs as root, so before the restart also `chown -R deploy:deploy` the app directory on the server, and after the restart wait about 10 seconds and confirm `systemctl is-active uav-downloader` prints `active`.

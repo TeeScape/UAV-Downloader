@@ -1,5 +1,5 @@
 "use strict";
-let token = "", authUser = "admin", activeAdminSec = "overview", timer = null, libTimer = null, ppTimer = null, sysTimer = null, activeTab = "downloads", busy = false;
+let token = "", authUser = "admin", activeAdminSec = "overview", timer = null, libTimer = null, ppTimer = null, sysTimer = null, activeTab = "downloads", busy = false, loggingIn = false;
 let lastView = null, session = 0, readSeq = 0, libData = null, editingSubPath = "", subEditorDirty = false, histData = [], wmDragging = false, libPollRender = false;
 let fmPath = "", fmData = null, fmEditingPath = "";
 let ppPath = [{id:"", name:"PikPak"}], ppItems = [], ppNext = "", ppTask = {status:"idle"}, ppConvTask = {status:"idle"}, ppExpTask = {status:"idle"};
@@ -41,7 +41,7 @@ async function api(path, body) {
   const response = await fetch(path, {method:body === undefined ? "GET" : "POST", cache:"no-store", credentials:"omit", headers:{"Authorization":"Basic " + sentToken,"X-Requested-With":"fetch","Content-Type":"application/json"}, body:body === undefined ? undefined : JSON.stringify(body)});
   // A poll sent with the old password can land after a credential change: only log out
   // when the rejected login is still the one in use.
-  if (response.status === 401) { if(session===requestSession && token===sentToken){disconnect();notice("Invalid username or password");} throw new Error("Unauthorized"); }
+  if (response.status === 401) { if(session===requestSession && token===sentToken){const typed=loggingIn;loggingIn=false;disconnect();notice(typed ? "Invalid username or password" : "Session expired. Sign in again.");} throw new Error("Unauthorized"); }
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "Request failed");
   return data;
@@ -50,7 +50,7 @@ async function downloadFile(relPath, filename) {
   try {
     notice("Preparing download: " + filename + "…");
     const response = await fetch("/api/library/download", {method:"POST", cache:"no-store", credentials:"omit", headers:{"Authorization":authHeader(),"X-Requested-With":"fetch","Content-Type":"application/json"}, body:JSON.stringify({path:relPath})});
-    if (response.status === 401) { disconnect(); notice("Invalid username or password"); return; }
+    if (response.status === 401) { disconnect(); notice("Session expired. Sign in again."); return; }
     if (!response.ok) { const err = await response.json().catch(()=>({})); throw new Error(err.error || "Download failed"); }
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
@@ -148,7 +148,7 @@ async function refreshTasks() {
   clearTimeout(tasksTimer);
   if (!token || activeTab !== "tasks") return;
   try { renderTasks(await api("/api/tasks")); } catch (e) { notice(e.message); }
-  tasksTimer = setTimeout(refreshTasks, 3000);
+  if (!document.hidden) tasksTimer = setTimeout(refreshTasks, 3000);
 }
 let healthTimer = null;
 async function loadHealth() {
@@ -379,10 +379,17 @@ function render(data) {
     const title=node("p",job.url,"job-url"), label=scheduled?"Scheduled":(labels[job.status]||job.status);
     head.append(title,node("span",label,"status "+(scheduled?"scheduled":job.status)));card.append(head);
     if(Array.isArray(job.actresses)&&job.actresses.length){const tags=node("div");for(const a of job.actresses)tags.append(node("span",a,"actress-tag"));card.append(tags);}
-    const progress=node("progress");progress.setAttribute("aria-label","Download progress");progress.max=job.total||1;if(job.total)progress.value=Math.min(job.done,job.total);else if(job.status!=="running")progress.value=job.status==="completed"?1:0;card.append(progress);
-    const count=job.total ? Math.floor(job.done)+" / "+Math.floor(job.total)+" "+job.unit : (job.status==="failed"||job.status==="interrupted" ? "Stopped before progress" : scheduled ? "Starts " + fmtTime(job.start_at) : job.status==="completed" ? "Done" : job.status==="queued" ? "Queued" : "Waiting for source/progress");
+    const progress=node("progress");progress.setAttribute("aria-label","Download progress");progress.max=job.total||1;if(job.total)progress.value=Math.min(job.done,job.total);else if(job.status!=="running")progress.value=job.status==="completed"?1:0;
+    const stopped=["failed","interrupted","cancelled"].includes(job.status);
+    if(stopped&&!job.total)progress.hidden=true;
+    card.append(progress);
+    const count=job.total ? Math.floor(job.done)+" / "+Math.floor(job.total)+" "+job.unit : (job.status==="failed"||job.status==="interrupted" ? "No progress" : scheduled ? "Starts " + fmtTime(job.start_at) : job.status==="completed" ? "Done" : job.status==="queued" ? "Queued" : "Waiting for source/progress");
     const retryNote = (job.status === "failed" && job.next_retry_at > 0) ? (" · Auto-retry #" + (job.retry_count || 1) + "/" + (job.max_retries || 5) + " at " + fmtTime(job.next_retry_at)) : "";
-    card.append(node("p",count+" · "+(job.speed_bps/1048576).toFixed(2)+" MiB/s · "+job.resolution+retryNote,"meta"));
+    const speed=job.status==="running" ? " · "+(job.speed_bps/1048576).toFixed(2)+" MiB/s" : "";
+    card.append(node("p",count+speed+" · "+job.resolution+retryNote,"meta"));
+    // The reason is the newest log line that is not a bare status word or a retry note.
+    const lastLog=(Array.isArray(job.logs) ? job.logs.slice().reverse().map(String).find(l=>l&&!(l in labels)&&l!==job.status&&!l.startsWith("Auto-retry")) : "")||"";
+    if((job.status==="failed"||job.status==="interrupted")&&lastLog)card.append(node("p",lastLog,"job-error"));
     const actions=node("div",undefined,"actions");
     if(scheduled) {const nowBtn=node("button","Start now");nowBtn.dataset.control="start-now";nowBtn.onclick=()=>action("/api/start-now",{id:job.id});actions.append(nowBtn);}
     if(["pending","running"].includes(job.status)) {const button=node("button","Cancel");button.dataset.control="cancel";button.onclick=()=>action("/api/cancel",{id:job.id});actions.append(button);}
@@ -1563,7 +1570,7 @@ async function refreshLibrary(fromPoll) {
         || (libData.enhance_task && libData.enhance_task.status === "running")
         || (libData.convert_task && libData.convert_task.status === "running")
         || (libData.export_task && libData.export_task.status === "running"))
-      && activeTab === "library"
+      && activeTab === "library" && !document.hidden
     ) {
       libTimer = setTimeout(() => refreshLibrary(true), 3000);
     }
@@ -1609,7 +1616,7 @@ async function refreshSystem() {
       }
     }
   } catch (_) {}
-  if (token) sysTimer = setTimeout(refreshSystem, 5000);
+  if (token && !document.hidden) sysTimer = setTimeout(refreshSystem, 5000);
 }
 // ---- Watch lists ----
 let watchTimer = null;
@@ -1689,7 +1696,7 @@ async function loadWatches() {
   clearTimeout(watchTimer);
   if (!token || !$("watch-list")) return;
   try { const data = await api("/api/watch"); if (!watchEditing.size) renderWatches(data); } catch (e) { /* keep last view */ }
-  finally { if (token) watchTimer = setTimeout(loadWatches, 15000); }
+  finally { if (token && !document.hidden) watchTimer = setTimeout(loadWatches, 15000); }
 }
 async function watchAction(path, body) {
   try { notice(""); renderWatches(await api(path, body)); if (path === "/api/watch/check") setTimeout(loadWatches, 4000); }
@@ -1715,7 +1722,17 @@ if ($("watch-add")) $("watch-add").onclick = async () => {
   } catch (e) { notice(e.message); }
 };
 async function refresh() {
-  if (!watchTimer && token) watchTimer = setTimeout(loadWatches, 1200); clearTimeout(timer);if(!token)return;const id=++readSeq;try{const data=await api("/api/queue");if(id===readSeq)render(data);}catch(error){if(id===readSeq)notice(error.message);}finally{if(token&&id===readSeq)timer=setTimeout(refresh,2000);}}
+  if (!watchTimer && token) watchTimer = setTimeout(loadWatches, 1200); clearTimeout(timer);if(!token)return;const id=++readSeq;try{const data=await api("/api/queue");if(id===readSeq)render(data);}catch(error){if(id===readSeq)notice(error.message);}finally{if(token&&id===readSeq&&!document.hidden)timer=setTimeout(refresh,2000);}}
+// Polling stops while the page is hidden and catches up once when it is shown again.
+function onVisibility() {
+  if (document.hidden) { for (const t of [timer, sysTimer, watchTimer, tasksTimer, libTimer, ppTimer]) clearTimeout(t); watchTimer = null; return; }
+  if (!token) return;
+  refresh(); refreshSystem();
+  if (activeTab === "tasks") refreshTasks();
+  if (activeTab === "library") refreshLibrary(true);
+  if (activeTab === "pikpak") refreshPikPakStatus();
+}
+if (document.addEventListener) document.addEventListener("visibilitychange", onVisibility);
 async function action(path,body,okMessage) {if(busy)return false;const active=session;busy=true;try{await api(path,body);if(active===session){await refresh();notice(okMessage || "", !!okMessage);return true;}return false;}catch(error){if(active===session)notice(error.message);return false;}finally{if(active===session)busy=false;}}
 async function connectWithBasic(user, pass, silent, preEncoded) {
   if($("connect").disabled)return;
@@ -1725,8 +1742,11 @@ async function connectWithBasic(user, pass, silent, preEncoded) {
   authUser=cleanUser;
   token=preEncoded ? String(preEncoded) : toBase64Utf8(cleanUser + ":" + String(pass||""));
   $("token").value="";
+  // Only a typed login can be a wrong password; a saved one that is rejected has expired.
+  loggingIn=!preEncoded;
   try{
     const data=await api("/api/queue");
+    if(active===session)loggingIn=false;
     if(active!==session)return;
     saveAuth(token, cleanUser);
     $("auth").hidden=true;
@@ -1744,6 +1764,7 @@ async function connectWithBasic(user, pass, silent, preEncoded) {
   }catch(error){
     if(active===session){ disconnect(); if(!silent)notice(error.message); }
   }finally{
+    if(active===session)loggingIn=false;
     if(active===session)$("connect").disabled=false;
   }
 }
@@ -1795,7 +1816,7 @@ async function downloadFmFile(relPath, filename) {
   try {
     notice("Preparing download: " + filename + "…", true);
     const response = await fetch("/api/files/download", {method:"POST", cache:"no-store", credentials:"omit", headers:{"Authorization":authHeader(),"X-Requested-With":"fetch","Content-Type":"application/json"}, body:JSON.stringify({path:relPath})});
-    if (response.status === 401) { disconnect(); notice("Invalid username or password"); return; }
+    if (response.status === 401) { disconnect(); notice("Session expired. Sign in again."); return; }
     if (!response.ok) { const err = await response.json().catch(()=>({})); throw new Error(err.error || "Download failed"); }
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
@@ -1985,7 +2006,7 @@ if ($("fm-upload-btn") && $("fm-up-file")) {
     xhr.upload.onprogress = ev => { if (ev.lengthComputable) { const pct = Math.round((ev.loaded / ev.total) * 100); prog.value = pct; st.textContent = "Uploading: " + pct + "% (" + fmtBytes(ev.loaded) + " / " + fmtBytes(ev.total) + ")"; } };
     xhr.onload = () => {
       btn.disabled = false; wrap.hidden = true; $("fm-up-file").value = "";
-      if (xhr.status === 401) { disconnect(); notice("Token is invalid or expired"); return; }
+      if (xhr.status === 401) { disconnect(); notice("Session expired. Sign in again."); return; }
       let res = {}; try { res = JSON.parse(xhr.responseText || "{}"); } catch (_) {}
       if (xhr.status >= 200 && xhr.status < 300) {
         loadFiles(fmPath);
@@ -2193,7 +2214,7 @@ async function refreshPikPakStatus() {
     renderPikPakBanner();
     if (
       (ppTask.status === "running" || ppConvTask.status === "running" || ppExpTask.status === "running")
-      && activeTab === "pikpak"
+      && activeTab === "pikpak" && !document.hidden
     ) {
       ppTimer = setTimeout(refreshPikPakStatus, 2000);
     }
@@ -2375,7 +2396,7 @@ $("up-btn").onclick=()=>{
   xhr.upload.onprogress=ev=>{ if(ev.lengthComputable){ const pct=Math.round((ev.loaded/ev.total)*100); prog.value=pct; status.textContent="Uploading: " + pct + "% (" + fmtBytes(ev.loaded) + " / " + fmtBytes(ev.total) + ")"; } };
   xhr.onload=()=>{
     btn.disabled=false; prog.hidden=true;
-    if(xhr.status===401){disconnect();notice("Token is invalid or expired");return;}
+    if(xhr.status===401){disconnect();notice("Session expired. Sign in again.");return;}
     let res={}; try{res=JSON.parse(xhr.responseText||"{}");}catch(_){}
     if(xhr.status>=200&&xhr.status<300){
       $("up-file").value=""; status.textContent="Uploaded: " + (res.uploaded || file.name);
@@ -2442,7 +2463,7 @@ if ($("lib-upload-toggle")) $("lib-upload-toggle").onclick = () => { const el = 
 if ($("up-close")) $("up-close").onclick = () => { if ($("upload-drawer")) $("upload-drawer").hidden = true; };
 if ($("lib-tips-toggle")) $("lib-tips-toggle").onclick = () => { const el = $("lib-tips-box"); if (el) el.hidden = !el.hidden; };
 if ($("lib-tips-close")) $("lib-tips-close").onclick = () => { if ($("lib-tips-box")) $("lib-tips-box").hidden = true; };
-if ($("notify-btn")) $("notify-btn").onclick = () => { switchTab("admin"); };
+if ($("notify-btn")) $("notify-btn").onclick = () => { activeAdminSec = "ai"; switchTab("admin"); };
 for (const k of ["overview", "account", "ai", "alerts", "network"]) {
   if ($("am-" + k)) $("am-" + k).onclick = () => switchAdminSection(k);
 }

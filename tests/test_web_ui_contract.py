@@ -1,0 +1,99 @@
+"""Static contract for the web UI: the CSP and DOM rules in AGENTS.md, and that the
+front end only calls API routes the server actually has.
+
+These read the served files directly, so a forbidden pattern fails here before a
+browser silently ignores it in production."""
+import re
+
+import pytest
+
+from uav_downloader.web import routes_admin, routes_core, routes_files, routes_get, routes_library, ui
+
+HTML, JS, CSS = ui.HTML, ui.JS, ui.CSS
+# Routes handled inline in server.py rather than through a route table.
+INLINE_ROUTES = {'/api/library/upload', '/api/files/upload'}
+TICKET_PREFIXES = ('/api/cover/', '/api/frame/', '/api/stream/')
+
+
+def _server_routes():
+    routes = set(routes_get.GET_ROUTES) | INLINE_ROUTES
+    for module in (routes_core, routes_library, routes_admin, routes_files):
+        routes |= set(module.POST_ROUTES)
+    return routes
+
+
+def test_html_has_no_inline_styles_scripts_or_handlers():
+    assert not re.search(r'\sstyle\s*=', HTML, re.I), 'inline style= is blocked by CSP style-src'
+    assert not re.search(r'\son[a-z]+\s*=', HTML, re.I), 'inline on*= handlers are blocked by CSP'
+    for tag, body in re.findall(r'<script\b([^>]*)>(.*?)</script>', HTML, re.S | re.I):
+        assert 'src=' in tag and not body.strip(), 'only external <script src> is allowed'
+    assert not re.search(r'<style\b', HTML, re.I), '<style> blocks are blocked by CSP'
+
+
+@pytest.mark.parametrize('source', ['html', 'js', 'css'])
+def test_no_data_or_blob_image_sources(source):
+    text = {'html': HTML, 'js': JS, 'css': CSS}[source]
+    assert not re.search(r'''["'(]\s*(?:data|blob):''', text, re.I), 'img-src is self only'
+    # Object URLs are fine for <a download>; never as an element's src.
+    assert not re.search(r'\.src\s*=\s*URL\.createObjectURL', text)
+
+
+@pytest.mark.parametrize('pattern', [
+    r'\.innerHTML\b', r'\.outerHTML\b', r'insertAdjacentHTML', r'\beval\s*\(',
+    r'\bnew\s+Function\s*\(', r'document\.write', r'setAttribute\(\s*["\']style["\']',
+    r'setAttribute\(\s*["\']on[a-z]+["\']', r'set(?:Timeout|Interval)\(\s*["\'`]',
+])
+def test_js_avoids_html_injection_and_dynamic_code(pattern):
+    assert not re.search(pattern, JS), pattern
+
+
+def test_static_assets_are_referenced_without_query_or_fragment():
+    refs = re.findall(r'''(?:href|src)\s*=\s*["'](/app\.(?:css|js)[^"']*)["']''', HTML)
+    assert sorted(refs) == ['/app.css', '/app.js']
+
+
+def test_browser_token_lifetime_is_one_year():
+    assert 'AUTH_TTL_MS = 365 * 24 * 60 * 60 * 1000' in JS
+
+
+def test_html_ids_are_unique():
+    ids = re.findall(r'\bid="([^"]+)"', HTML)
+    assert not sorted({i for i in ids if ids.count(i) > 1})
+
+
+def _unguarded_lookups(html, js):
+    """Ids the JS looks up that index.html (and the JS itself) never create, on a line
+    without an ``if ($("id"))`` guard: those throw on a missing element."""
+    html_ids = set(re.findall(r'\bid="([^"]+)"', html))
+    made_in_js = set(re.findall(r'\.id\s*=\s*["\']([^"\']+)["\']', js))
+    missing = set(re.findall(r'\$\("([^"]+)"\)', js)) - html_ids - made_in_js
+    bad = set()
+    for line in js.splitlines():
+        for ident in missing:
+            if f'$("{ident}")' in line and not re.search(r'if\s*\(\s*\$\("' + re.escape(ident) + r'"\)', line):
+                bad.add(ident)
+    return sorted(bad)
+
+
+def test_every_element_the_js_looks_up_exists_or_is_guarded():
+    assert _unguarded_lookups(HTML, JS) == []
+
+
+def test_guard_check_catches_a_missing_element():
+    js = 'if ($("gone")) $("gone").hidden = true;\n$("other").hidden = true;'
+    assert _unguarded_lookups('<div id="x"></div>', js) == ['other']
+
+
+def test_queue_dom_hooks_used_by_the_render_harness_exist():
+    assert 'id="jobs"' in HTML
+    assert re.search(r'function render\s*\(', JS)
+    for name in ('details', 'summary'):
+        assert f'"{name}"' in JS
+
+
+def test_every_api_path_in_the_ui_has_a_server_route():
+    routes = _server_routes()
+    used = sorted(set(re.findall(r'''["'`](/api/[^"'`$]*)''', JS)))
+    assert used, 'expected the UI to call the API'
+    unknown = [p for p in used if p not in routes and not p.startswith(TICKET_PREFIXES)]
+    assert not unknown, f'UI calls API paths with no route: {unknown}'

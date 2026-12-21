@@ -58,6 +58,7 @@ button:hover{filter:brightness(0.97)}button:active{transform:scale(0.985)}button
 .job-head{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
 .status{font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;background:var(--bg-secondary);color:var(--label-2);flex:none}
 .status.completed{background:var(--green-tint);color:var(--green-text)}.status.failed,.status.interrupted{background:var(--orange-tint);color:var(--orange-text)}
+.job-error{margin:4px 0 0;font-size:12px;color:var(--orange-text);overflow-wrap:anywhere}
 progress{width:100%;height:6px;accent-color:var(--blue);display:block;margin:10px 0 6px;border-radius:999px}
 .actions{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
 .actions button{padding:5px 10px;font-size:12px;min-height:30px}
@@ -69,7 +70,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px var(--font-mono)}
 #notice.ok{border-color:var(--green-tint);color:var(--green-text)}
 #notice:empty{display:none}
 #jobs>.hint:only-child,#lib-list>.hint:only-child{padding:24px 16px;border:1px dashed var(--border);border-radius:10px;background:var(--bg-secondary);text-align:center}
-button:focus-visible,summary:focus-visible{outline:none;box-shadow:0 0 0 3px var(--blue-ring)}
+button:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 .brand{display:flex;align-items:center;gap:11px}
 .brand-icon{width:34px;height:34px;border-radius:9px;box-shadow:0 2px 8px var(--blue-ring);flex:none}
 .icon-btn,.title-ico{display:inline-flex;align-items:center;gap:6px}
