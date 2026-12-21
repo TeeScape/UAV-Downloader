@@ -17,7 +17,10 @@ import time
 from typing import Any
 
 from .library import VIDEO_EXTENSIONS, sanitize_segment
+from .errors import get_logger, log_failure, public_error
 from .runner_pause import PausableRunner
+
+_log = get_logger('web.pikpak')
 
 ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 TOKEN_RE = re.compile(r'^[A-Za-z0-9_.=-]{1,512}$')
@@ -273,10 +276,11 @@ class PikPakPullRunner(PausableRunner):
             try:
                 self._download_one(current)
             except Exception as exc:  # never let the worker die with status 'running'
+                ref = log_failure(_log, 'pikpak worker crashed', exc)
                 with self._lock:
                     self._state['status'] = 'failed'
                     self._state['stage'] = 'failed'
-                    self._state['error'] = f'Internal error ({type(exc).__name__})'
+                    self._state['error'] = f'Internal error ({type(exc).__name__}, ref {ref})'
             with self._lock:
                 if self._queue and not self._paused:
                     nxt = self._queue.pop(0)
@@ -350,13 +354,15 @@ class PikPakPullRunner(PausableRunner):
             with self._lock:
                 self._active_proc = None
                 self._state.update(status='cancelled' if cancelled else 'failed',
-                                   error='Cancelled by user' if cancelled else (str(exc)[:300] or 'PikPak → Drive failed'),
+                                   error='Cancelled by user' if cancelled else public_error(exc, 'PikPak → Drive failed'),
                                    finished_at=int(time.time()))
+            if not cancelled:
+                log_failure(_log, 'PikPak → Google Drive failed', exc, traceback=False)
             if self._notifier and not cancelled:
-                self._notifier.notify('failed', 'PikPak → Google Drive failed', f"{item['name']}: {exc}")
+                self._notifier.notify('failed', 'PikPak → Google Drive failed', f"{item['name']}: {public_error(exc, type(exc).__name__)}")
             if self._history:
                 self._history.record('pikpak', 'cancelled' if cancelled else 'failed', item['name'],
-                                     detail='Cancelled by user' if cancelled else str(exc)[:200])
+                                     detail='Cancelled by user' if cancelled else public_error(exc, type(exc).__name__, limit=200))
 
     def _download_one(self, item: dict[str, Any]) -> None:
         if item.get('direct_gdrive'):
@@ -475,15 +481,17 @@ class PikPakPullRunner(PausableRunner):
                 self._active_proc = None
                 self._state.update({
                     'status': 'cancelled' if cancelled else 'failed',
-                    'error': 'Cancelled by user' if cancelled else (str(exc)[:300] or 'PikPak download failed'),
+                    'error': 'Cancelled by user' if cancelled else public_error(exc, 'PikPak download failed'),
                     'finished_at': int(time.time()),
                 })
+            if not cancelled:
+                log_failure(_log, 'PikPak Pull failed', exc, traceback=False)
             if self._notifier and not cancelled:
-                self._notifier.notify('failed', 'PikPak Pull failed', f"{item['name']}: {exc}")
+                self._notifier.notify('failed', 'PikPak Pull failed', f"{item['name']}: {public_error(exc, type(exc).__name__)}")
             if self._history:
                 self._history.record(
                     'pikpak', 'cancelled' if cancelled else 'failed', item['name'],
-                    detail='Cancelled by user' if cancelled else str(exc)[:200],
+                    detail='Cancelled by user' if cancelled else public_error(exc, type(exc).__name__, limit=200),
                 )
         finally:
             try:

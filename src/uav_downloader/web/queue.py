@@ -16,7 +16,10 @@ import uuid
 from uav_downloader import sites
 from uav_downloader.core.storage import StorageWriteError
 from uav_downloader.core.video_identity import MISSAV_VIDEO_HOSTS
+from .errors import get_logger, log_failure
 from .library import VIDEO_EXTENSIONS
+
+_log = get_logger('web.queue')
 
 MAX_JOBS = 1000
 MAX_STATE_BYTES = 2 * 1024 * 1024
@@ -661,12 +664,16 @@ class QueueManager:
                     lambda *args: self._progress(job, *args))
                 status = 'completed' if completed else 'failed'
                 detail = status
-            except StorageWriteError:
+            except StorageWriteError as exc:
+                log_failure(_log, f"Download {job.get('id', '?')}: storage", exc)
                 status, detail = 'failed', STORAGE_STOP
                 storage_failed = True
             except Exception as exc:
-                # Do not expose provider URLs, query credentials or arbitrary response bodies.
-                status, detail = 'failed', 'Download failed (' + type(exc).__name__[:60] + '); retry after checking source/access'
+                # Do not expose provider URLs, query credentials or arbitrary response bodies;
+                # the full (secret-masked) reason goes to the server log under this ref.
+                ref = log_failure(_log, f"Download {job.get('id', '?')} failed", exc, traceback=False)
+                status, detail = 'failed', ('Download failed (' + type(exc).__name__[:60]
+                                            + f'); retry after checking source/access (ref {ref})')
             with self._condition:
                 self._active = None
                 if not storage_failed and self._cancel.is_set():

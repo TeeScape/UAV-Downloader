@@ -4,11 +4,13 @@ import signal
 import threading
 
 from .auth import validate_password, validate_username
+from .errors import setup_logging
 from .queue import QueueManager
 from .server import make_server, validate_token
 
 
 def main():
+    setup_logging()  # UAV_LOG_LEVEL (default INFO); stderr -> journald, secrets masked
     # Validate credentials before creating state or opening a listener.
     raw_user = os.environ.get('UAV_WEB_USER', 'admin')
     raw_pass = os.environ.get('UAV_WEB_PASSWORD')

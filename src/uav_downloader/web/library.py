@@ -10,7 +10,10 @@ import shutil
 import tempfile
 import threading
 import time
+from .errors import get_logger, log_failure, public_error
 from .runner_pause import PausableRunner
+
+_log = get_logger('web.library')
 
 VIDEO_EXTENSIONS = frozenset({
     '.mp4', '.mkv', '.avi', '.mov', '.webm', '.ts',
@@ -908,10 +911,11 @@ class LibrarySubtitleRunner(PausableRunner):
             try:
                 self._run_one(video, rel_norm, mode, engine_choice, tx_choice)
             except Exception as exc:  # never let the worker die with status 'running'
+                ref = log_failure(_log, 'library worker crashed', exc)
                 with self._lock:
                     self._state['status'] = 'failed'
                     self._state['stage'] = 'failed'
-                    self._state['error'] = f'Internal error ({type(exc).__name__})'
+                    self._state['error'] = f'Internal error ({type(exc).__name__}, ref {ref})'
             self._run_after_done(rel_norm)
             with self._lock:
                 if self._queue and not self._paused:
@@ -991,15 +995,17 @@ class LibrarySubtitleRunner(PausableRunner):
             with self._lock:
                 self._state.update({
                     'status': 'cancelled' if cancelled else 'failed',
-                    'error': 'Cancelled by user' if cancelled else (str(exc)[:300] or 'Subtitle generation failed'),
+                    'error': 'Cancelled by user' if cancelled else public_error(exc, 'Subtitle generation failed'),
                     'finished_at': int(time.time()),
                 })
+            if not cancelled:
+                log_failure(_log, f'AI Subtitle ({mode}) failed', exc, traceback=False)
             if self._notifier and not cancelled:
-                self._notifier.notify('failed', f'AI Subtitle ({mode}) failed', f'{rel_norm}: {exc}')
+                self._notifier.notify('failed', f'AI Subtitle ({mode}) failed', f'{rel_norm}: {public_error(exc, type(exc).__name__)}')
             if self._history:
                 self._history.record(
                     'subtitle', 'cancelled' if cancelled else 'failed', rel_norm,
-                    detail='Cancelled by user' if cancelled else str(exc)[:200],
+                    detail='Cancelled by user' if cancelled else public_error(exc, type(exc).__name__, limit=200),
                 )
         finally:
             subtitle_engine._translation_provider_state.live_hook = prev_hook

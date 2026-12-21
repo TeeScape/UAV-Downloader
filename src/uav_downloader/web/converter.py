@@ -18,7 +18,10 @@ import time
 from typing import Any, Callable
 
 from .library import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, resolve_safe_path, sanitize_segment
+from .errors import get_logger, log_failure, public_error
 from .runner_pause import PausableRunner
+
+_log = get_logger('web.converter')
 
 _OUT_TIME_US_RE = re.compile(r'^out_time_us=(\d+)$')
 _PCT_RE = re.compile(r'(\d{1,3})%')
@@ -729,10 +732,11 @@ class CloudExportRunner(PausableRunner):
             try:
                 self._run_one(current)
             except Exception as exc:  # never let the worker die with status 'running'
+                ref = log_failure(_log, 'converter worker crashed', exc)
                 with self._lock:
                     self._state['status'] = 'failed'
                     self._state['stage'] = 'failed'
-                    self._state['error'] = f'Internal error ({type(exc).__name__})'
+                    self._state['error'] = f'Internal error ({type(exc).__name__}, ref {ref})'
             with self._lock:
                 if self._queue and not self._paused:
                     nxt = self._queue.pop(0)
@@ -849,15 +853,17 @@ class CloudExportRunner(PausableRunner):
             with self._lock:
                 self._state.update({
                     'status': 'cancelled' if cancelled else 'failed',
-                    'error': 'Cancelled by user' if cancelled else (str(exc)[:300] or 'Cloud export failed'),
+                    'error': 'Cancelled by user' if cancelled else public_error(exc, 'Cloud export failed'),
                     'finished_at': int(time.time()),
                 })
+            if not cancelled:
+                log_failure(_log, 'Cloud Export failed', exc, traceback=False)
             if self._notifier and not cancelled:
-                self._notifier.notify('failed', 'Cloud Export failed', f"{item['rel_path']}: {exc}")
+                self._notifier.notify('failed', 'Cloud Export failed', f"{item['rel_path']}: {public_error(exc, type(exc).__name__)}")
             if self._history:
                 self._history.record(
                     'export', 'cancelled' if cancelled else 'failed', item['rel_path'],
-                    detail='Cancelled by user' if cancelled else str(exc)[:200],
+                    detail='Cancelled by user' if cancelled else public_error(exc, type(exc).__name__, limit=200),
                 )
 
 
@@ -996,10 +1002,11 @@ class ConvertRunner(PausableRunner):
             try:
                 self._run_one(current)
             except Exception as exc:  # never let the worker die with status 'running'
+                ref = log_failure(_log, 'converter worker crashed', exc)
                 with self._lock:
                     self._state['status'] = 'failed'
                     self._state['stage'] = 'failed'
-                    self._state['error'] = f'Internal error ({type(exc).__name__})'
+                    self._state['error'] = f'Internal error ({type(exc).__name__}, ref {ref})'
             with self._lock:
                 if self._queue and not self._paused:
                     nxt = self._queue.pop(0)
@@ -1188,15 +1195,17 @@ class ConvertRunner(PausableRunner):
                 self._active_proc = None
                 self._state.update({
                     'status': 'cancelled' if cancelled else 'failed',
-                    'error': 'Cancelled by user' if cancelled else (str(exc)[:300] or 'Convert failed'),
+                    'error': 'Cancelled by user' if cancelled else public_error(exc, 'Convert failed'),
                     'finished_at': int(time.time()),
                 })
+            if not cancelled:
+                log_failure(_log, f'Convert ({preset}) failed', exc, traceback=False)
             if self._notifier and not cancelled:
-                self._notifier.notify('failed', f'Convert ({preset}) failed', f"{item['rel_path']}: {exc}")
+                self._notifier.notify('failed', f'Convert ({preset}) failed', f"{item['rel_path']}: {public_error(exc, type(exc).__name__)}")
             if self._history:
                 self._history.record(
                     'convert', 'cancelled' if cancelled else 'failed', item['rel_path'],
-                    detail='Cancelled by user' if cancelled else str(exc)[:200],
+                    detail='Cancelled by user' if cancelled else public_error(exc, type(exc).__name__, limit=200),
                 )
         finally:
             if heavy_acquired and self._heavy_lock is not None:

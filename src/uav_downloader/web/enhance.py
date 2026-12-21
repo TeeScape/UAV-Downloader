@@ -20,7 +20,10 @@ import time
 from typing import Any
 
 from .library import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, resolve_safe_path
+from .errors import get_logger, log_failure, public_error
 from .runner_pause import PausableRunner
+
+_log = get_logger('web.enhance')
 
 _PERCENT_RE = re.compile(r'(\d{1,3})%\|')
 _PROGRESS_KV_RE = re.compile(r'progress=([0-9]*\.?[0-9]+)')
@@ -845,10 +848,11 @@ class EnhanceRunner(PausableRunner):
             try:
                 self._run_one(video, rel_norm, preset, preview=preview, options=opts, on_complete=on_complete)
             except Exception as exc:  # never let the worker die with status 'running'
+                ref = log_failure(_log, 'enhance worker crashed', exc)
                 with self._lock:
                     self._state['status'] = 'failed'
                     self._state['stage'] = 'failed'
-                    self._state['error'] = f'Internal error ({type(exc).__name__})'
+                    self._state['error'] = f'Internal error ({type(exc).__name__}, ref {ref})'
             with self._lock:
                 if self._queue and not self._paused:
                     nxt = self._queue.pop(0)
@@ -1530,15 +1534,17 @@ class EnhanceRunner(PausableRunner):
                 self._active_proc = None
                 self._state.update({
                     'status': 'cancelled' if cancelled else 'failed',
-                    'error': 'Cancelled by user' if cancelled else (str(exc)[:300] or 'Enhancement failed'),
+                    'error': 'Cancelled by user' if cancelled else public_error(exc, 'Enhancement failed'),
                     'finished_at': int(time.time()),
                 })
+            if not cancelled:
+                log_failure(_log, f'AI Enhance ({preset}) failed', exc, traceback=False)
             if self._notifier and not cancelled:
-                self._notifier.notify('failed', f'AI Enhance ({preset}) failed', f'{rel_norm}: {exc}')
+                self._notifier.notify('failed', f'AI Enhance ({preset}) failed', f'{rel_norm}: {public_error(exc, type(exc).__name__)}')
             if self._history:
                 self._history.record(
                     'enhance', 'cancelled' if cancelled else 'failed', rel_norm,
-                    detail='Cancelled by user' if cancelled else str(exc)[:200],
+                    detail='Cancelled by user' if cancelled else public_error(exc, type(exc).__name__, limit=200),
                 )
         finally:
             if heavy_acquired and self._heavy_lock is not None:

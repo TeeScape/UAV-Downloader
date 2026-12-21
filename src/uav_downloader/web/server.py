@@ -6,11 +6,11 @@ import json
 import os
 import re
 import secrets
+import sys
 import threading
 import time
 from urllib.parse import quote, urlsplit
 
-from uav_downloader.core.storage import StorageWriteError
 from uav_downloader.subtitles import engine as subtitle_engine
 from .library import (
     GroqSettingsStore,
@@ -38,6 +38,7 @@ from . import watch as watch_mod
 from . import healthcheck as health_mod
 from . import rapidgator as rapidgator_mod
 from . import disk_forecast as disk_forecast_mod
+from . import errors as errors_mod
 from . import state_backup as state_backup_mod
 from . import retention as retention_mod
 from . import glossary_store as glossary_mod
@@ -65,6 +66,9 @@ def validate_token(value):
     return value
 
 
+log = errors_mod.get_logger('web')
+
+
 class BoundedServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -89,6 +93,14 @@ class BoundedServer(ThreadingHTTPServer):
             super().process_request_thread(request, client_address)
         finally:
             self.slots.release()
+
+    def handle_error(self, request, client_address):
+        # Replaces socketserver's bare stderr traceback with a redacted log line.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, TimeoutError)):
+            return
+        if exc is not None:
+            errors_mod.log_failure(log, 'HTTP connection failed', exc)
 
 
 def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, password=None):
@@ -204,8 +216,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                     include_subtitles=True,
                     delete_after_export=del_after,
                 )
-        except Exception:
-            pass
+        except Exception as exc:  # a broken follow-up must not fail the download itself
+            errors_mod.log_failure(log, f'Auto follow-up for {rel_path} failed', exc)
 
     if getattr(queue, '_on_job_complete', None) is None:
         queue._on_job_complete = _on_download_complete
@@ -227,8 +239,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                 asr_engine=str(saved_sub.get('asr_engine') or 'auto'),
                 translator=str(saved_sub.get('translator') or 'auto'),
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            errors_mod.log_failure(log, 'Resuming a saved subtitle job failed', exc)
     stream_lock = threading.Lock()
     stream_tickets: dict[str, tuple] = {}
     frame_tickets: dict[str, tuple[bytes, float]] = {}
@@ -349,6 +361,36 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         def log_message(self, *_args):
             pass  # Never log Authorization, attacker-controlled paths or token query strings.
 
+        def send_response(self, *args, **kwargs):
+            self._response_started = True
+            super().send_response(*args, **kwargs)
+
+        def _fail(self, exc):
+            """Map ``exc`` to a JSON error; log the traceback for unexpected ones."""
+            status, message, should_log = errors_mod.map_exception(exc)
+            if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+                return  # the client went away; nothing to answer
+            if should_log:
+                # Only the route prefix: ticket ids in /api/stream/<id> are capabilities,
+                # and the raw path is attacker-controlled (control chars, log injection).
+                route = '/'.join(str(self.path).split('?', 1)[0].split('/')[:3])
+                route = re.sub(r'[^\x21-\x7e]', '?', route)[:80]
+                ref = errors_mod.log_failure(log, f'{self.command} {route} failed', exc)
+                if status == 500:
+                    message = f'{message} (ref {ref})'
+            if getattr(self, '_response_started', False):
+                return  # headers already went out; the log line is all we can do
+            try:
+                self._send(status, {'error': message})
+            except OSError:
+                pass
+
+        def do_GET(self):
+            try:
+                self._do_get()
+            except Exception as exc:
+                self._fail(exc)
+
         def _send(self, status, payload, kind='application/json; charset=utf-8', extra_headers=None):
             if isinstance(payload, (dict, list)):
                 payload = json.dumps(payload, ensure_ascii=True).encode()
@@ -444,7 +486,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                         break
                     self.wfile.write(chunk)
 
-        def do_GET(self):
+        def _do_get(self):
             if not self._guard():
                 return
             static = {'/': (HTML, 'text/html; charset=utf-8'),
@@ -715,19 +757,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                     core_route(self, data, core_ctx)
                     return
                 self._send(404, {'error': 'Not found'})
-            except FileNotFoundError:
-                self._send(404, {'error': 'File not found'})
-            except KeyError:
-                self._send(404, {'error': 'Job not found'})
-            except StorageWriteError:
-                self._send(503, {'error': 'Storage failed; queue halted. Check disk health before resuming.'})
-            except (ValueError, UnicodeError, TypeError, RecursionError) as exc:
-                msg = str(exc).strip()
-                if not msg or len(msg) > 200:
-                    msg = 'Invalid request or unsupported URL/settings'
-                self._send(400, {'error': msg})
-            except OSError:
-                self._send(503, {'error': 'I/O unavailable'})
+            except Exception as exc:
+                self._fail(exc)
 
     server = BoundedServer((host, port), Handler)
     actual_port = server.server_port
