@@ -7,9 +7,27 @@ import os
 from pathlib import Path
 import socket
 import threading
+import time
 from typing import Any
+import urllib.error
 from urllib.parse import urlsplit
 import urllib.request
+
+from .errors import get_logger, redact
+
+_log = get_logger('web.notify')
+
+# Waits between attempts for one destination (so up to 3 tries). Network errors,
+# timeouts, HTTP 408/429 and 5xx are retried; other 4xx and policy errors are not.
+RETRY_DELAYS: tuple[float, ...] = (2.0, 10.0)
+
+
+def _retryable(exc: BaseException) -> bool:
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in (408, 429) or exc.code >= 500
+    if isinstance(exc, ValueError):  # redirect / private host / bad URL: retrying cannot help
+        return False
+    return isinstance(exc, (OSError, TimeoutError))
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -87,6 +105,10 @@ class WebhookNotifier:
             'telegram_chat_id': '',
             'generic_url': '',
         }
+        # Delivery health, in memory only: shown in Settings so a dead webhook is visible.
+        self._delivery: dict[str, Any] = {'last_ok_at': 0, 'last_error': '', 'last_error_at': 0,
+                                          'failed_total': 0}
+        self._sleep = time.sleep
         self._load()
 
     def _load(self) -> None:
@@ -119,7 +141,34 @@ class WebhookNotifier:
                 'telegram_chat_id': str(self._config.get('telegram_chat_id') or ''),
                 'telegram_configured': bool(tok and self._config.get('telegram_chat_id')),
                 'generic_url': _mask_url(str(self._config.get('generic_url') or '')),
+                'delivery': dict(self._delivery),
             }
+
+    def _send(self, channel: str, url: str, payload: dict[str, Any], *, retries: bool) -> None:
+        delays = RETRY_DELAYS if retries else ()
+        for attempt in range(len(delays) + 1):
+            try:
+                _post_json(url, payload)
+                return
+            except Exception as exc:
+                if attempt >= len(delays) or not _retryable(exc):
+                    raise
+                _log.info('%s webhook attempt %d failed (%s); retrying', channel, attempt + 1,
+                          type(exc).__name__)
+                self._sleep(delays[attempt])
+
+    def _record(self, sent: list[str], errors: list[str], title: str) -> None:
+        now = int(time.time())
+        with self._lock:
+            if sent:
+                self._delivery['last_ok_at'] = now
+            if errors:
+                self._delivery['last_error'] = redact('; '.join(errors), limit=300)
+                self._delivery['last_error_at'] = now
+                self._delivery['failed_total'] += len(errors)
+        if errors:
+            _log.warning('Alert "%s" not delivered to: %s', redact(title, limit=120),
+                         redact('; '.join(errors), paths=False, limit=1000))
 
     def update(self, data: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(data, dict):
@@ -151,14 +200,15 @@ class WebhookNotifier:
             cfg = dict(self._config)
         if not force and not cfg.get('enabled'):
             return []
-        icon = '✅' if event == 'completed' else ('❌' if event == 'failed' else '🔔')
+        icon = '✅' if event == 'completed' else ('❌' if event in ('failed', 'queue_halted', 'restart_loop') else '🔔')
         message = f'{icon} {title}' + (f'\n{detail}' if detail else '')
         sent: list[str] = []
         errors: list[str] = []
 
+        retries = not force  # a Settings test should answer at once
         if cfg.get('discord_url'):
             try:
-                _post_json(cfg['discord_url'], {'content': message})
+                self._send('discord', cfg['discord_url'], {'content': message}, retries=retries)
                 sent.append('discord')
             except Exception as exc:
                 errors.append(f'discord: {exc}')
@@ -166,7 +216,8 @@ class WebhookNotifier:
         if cfg.get('telegram_bot_token') and cfg.get('telegram_chat_id'):
             try:
                 tg_url = f"https://api.telegram.org/bot{cfg['telegram_bot_token']}/sendMessage"
-                _post_json(tg_url, {'chat_id': cfg['telegram_chat_id'], 'text': message})
+                self._send('telegram', tg_url, {'chat_id': cfg['telegram_chat_id'], 'text': message},
+                           retries=retries)
                 sent.append('telegram')
             except Exception as exc:
                 safe_msg = str(exc).replace(str(cfg['telegram_bot_token']), '***')
@@ -174,16 +225,17 @@ class WebhookNotifier:
 
         if cfg.get('generic_url'):
             try:
-                _post_json(cfg['generic_url'], {
+                self._send('webhook', cfg['generic_url'], {
                     'event': event,
                     'title': title,
                     'detail': detail,
                     'message': message,
-                })
+                }, retries=retries)
                 sent.append('webhook')
             except Exception as exc:
                 errors.append(f'webhook: {exc}')
 
+        self._record(sent, errors, title)
         if force and not sent:
             if errors:
                 raise ValueError('; '.join(errors))

@@ -39,6 +39,7 @@ from . import healthcheck as health_mod
 from . import rapidgator as rapidgator_mod
 from . import disk_forecast as disk_forecast_mod
 from . import errors as errors_mod
+from . import restarts as restarts_mod
 from . import state_backup as state_backup_mod
 from . import retention as retention_mod
 from . import glossary_store as glossary_mod
@@ -229,6 +230,23 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                 'The queue resumes on its own once space is freed.',
             )
         queue._on_disk_wait = _on_disk_wait
+    if hasattr(queue, '_on_halt') and queue._on_halt is None:
+        def _on_halt():
+            notifier.notify(
+                'queue_halted', 'Download queue halted: storage failed',
+                'Saving queue state failed, so no new downloads will start. '
+                'Check the disk, then press Resume in the Queue tab.',
+            )
+        queue._on_halt = _on_halt
+    starts, restart_loop = restarts_mod.record_start(state_dir)
+    if restart_loop:
+        log.error('Service restarted %d times in %d minutes', starts,
+                  restarts_mod.RESTART_WINDOW_SECONDS // 60)
+        notifier.notify(
+            'restart_loop', 'UAV Downloader keeps restarting',
+            f'{starts} starts in the last {restarts_mod.RESTART_WINDOW_SECONDS // 60} minutes. '
+            'Check: journalctl -u uav-downloader',
+        )
 
     # Auto-resume any persisted subtitle jobs interrupted by a server restart
     for saved_sub in task_store.pop_all('subtitle'):

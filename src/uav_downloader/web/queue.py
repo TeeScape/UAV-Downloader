@@ -314,7 +314,7 @@ def run_download(job, root, cancel, progress):
 
 class QueueManager:
     def __init__(self, root, state_dir, runner=None, autostart=True, retry_delays=None, on_job_complete=None,
-                 disk_floor_bytes=None, free_space=None, on_disk_wait=None):
+                 disk_floor_bytes=None, free_space=None, on_disk_wait=None, on_halt=None):
         self.root = Path(root).resolve()
         self.state_dir = Path(state_dir).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -327,6 +327,8 @@ class QueueManager:
         self._disk_floor = _parse_disk_floor() if disk_floor_bytes is None else max(0, int(disk_floor_bytes))
         self._free_space = free_space or (lambda: shutil.disk_usage(self.root).free)
         self._on_disk_wait = on_disk_wait
+        self._on_halt = on_halt  # called once each time the queue stops on a storage failure
+        self._halt_alerted = False
         self._disk_wait = None  # {'free_bytes', 'floor_bytes'} while new starts are held
         self._jobs = []
         self._halted = False
@@ -415,7 +417,7 @@ class QueueManager:
                 os.fsync(stream.fileno())
             os.replace(temp, self.path)
         except OSError as exc:
-            self._halted = True
+            self._mark_halted()
             self._cancel.set()
             raise StorageWriteError(self.path, exc) from exc
 
@@ -543,9 +545,25 @@ class QueueManager:
             self._jobs = [j for j in self._jobs if j['id'] != identity]
             self._save()
 
+    def _mark_halted(self):
+        """Stop new starts after a storage failure and alert once per halt."""
+        with self._condition:
+            self._halted = True
+            if self._halt_alerted:
+                return
+            self._halt_alerted = True
+            callback = self._on_halt
+        _log.error('Download queue halted: state storage failed (resume it from the UI once fixed)')
+        if callback is not None:
+            try:
+                callback()
+            except Exception:  # an alert must never break the storage-failure path
+                pass
+
     def resume(self):
         with self._condition:
             self._halted = False
+            self._halt_alerted = False
             self._save()
             self._condition.notify_all()
 
@@ -581,7 +599,7 @@ class QueueManager:
             try:
                 self._save()
             except (OSError, ValueError):
-                self._halted = True
+                self._mark_halted()
 
     def _next_ready_locked(self):
         now = time.time()
@@ -655,7 +673,7 @@ class QueueManager:
                 try:
                     self._save()
                 except (OSError, ValueError):
-                    self._halted = True
+                    self._mark_halted()
                     self._event(job, 'failed', 'State storage failed; queue halted')
                     continue
             storage_failed = False
@@ -698,11 +716,12 @@ class QueueManager:
                     job['next_retry_at'] = 0
                     if final_status == 'completed':
                         job['retry_count'] = 0
-                self._halted = self._halted or storage_failed
+                if storage_failed:
+                    self._mark_halted()
                 try:
                     self._save()
                 except (OSError, ValueError):
-                    self._halted = True
+                    self._mark_halted()
                 hist = getattr(self, '_history', None)
                 if hist is not None and final_status in {'completed', 'failed', 'cancelled'}:
                     actress_txt = ', '.join(job.get('actresses') or [])

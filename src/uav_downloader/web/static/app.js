@@ -326,7 +326,11 @@ async function refreshAdmin() {
       if ($("nt-generic")) $("nt-generic").value = cfg.generic_url || "";
       if ($("nt-tg-chat")) $("nt-tg-chat").value = cfg.telegram_chat_id || "";
       if ($("nt-tg-tok")) $("nt-tg-tok").value = "";
-      if ($("nt-status")) $("nt-status").textContent = cfg.telegram_configured ? "Telegram token saved." : "";
+      const dv = cfg.delivery || {};
+      const failedLast = dv.last_error && (dv.last_error_at || 0) >= (dv.last_ok_at || 0);
+      if ($("nt-status")) $("nt-status").textContent = failedLast
+        ? "Last alert NOT delivered (" + new Date(dv.last_error_at * 1000).toLocaleString() + "): " + dv.last_error
+        : (cfg.telegram_configured ? "Telegram token saved." : "");
     }
   } catch (e) { notice(e.message); }
 }
