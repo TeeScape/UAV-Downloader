@@ -97,3 +97,21 @@ def test_every_api_path_in_the_ui_has_a_server_route():
     assert used, 'expected the UI to call the API'
     unknown = [p for p in used if p not in routes and not p.startswith(TICKET_PREFIXES)]
     assert not unknown, f'UI calls API paths with no route: {unknown}'
+
+
+# Pictographs only: arrows and other typographic symbols used as text are fine.
+_EMOJI = re.compile('[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u27BF\u2B50\u2B06\u2B07\u23F8\u23F9]')
+
+
+@pytest.mark.parametrize('name,source', [('index.html', HTML), ('app.js', JS)])
+def test_ui_has_no_emoji(name, source):
+    # Icons are inline SVG built by icon() in app.js; emoji render differently per OS and break the look.
+    found = sorted(set(_EMOJI.findall(source)))
+    assert not found, f'emoji in {name}: {found}'
+
+
+def test_every_icon_the_js_asks_for_is_defined():
+    defined = set(re.findall(r'^  (\w+): \[', JS[JS.index('const ICONS'):JS.index('function icon(')], re.M))
+    used = set(re.findall(r'\bicon(?:Btn)?\("(\w+)"', JS)) | set(re.findall(r'\bicon: "(\w+)"', JS))
+    used |= set(re.findall(r'"(folder|film|file|image|box)"', JS))
+    assert defined and used <= defined, f'icons used but not defined: {sorted(used - defined)}'

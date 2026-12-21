@@ -46,10 +46,10 @@
 </div>
 <details class="adv-toggle adv-after-bar"><summary>Advanced options &amp; Auto-Pipeline (workers, speed limit, enhance, cloud)</summary>
 <div class="settings settings-tight"><label><span>Segment workers</span><input id="workers" type="number" min="1" max="16" value="4"></label>
-<label><span>Limit MiB/s (0 unlimited)</span><input id="limit" type="number" min="0" max="1024" step="0.1" value="0"></label>
-<label><span>Auto Enhance</span><select id="auto_enhance"><option value="none">None</option><option value="demosaic_hq">De-mosaic HQ</option><option value="demosaic_ultra">De-mosaic Ultra</option><option value="demosaic_fast">De-mosaic Fast</option><option value="upscale_cinema_1080p">Upscale Cinema 1080p</option><option value="upscale_anime_2x">Upscale Anime 2x</option></select></label>
-<label><span>Auto Mux Sub</span><select id="auto_mux"><option value="none">None</option><option value="softsub">Softsub MP4</option><option value="hardsub">Hardsub MP4</option></select></label>
-<label><span>Auto Cloud Export</span><select id="auto_export"><option value="none">None</option><option value="gdrive">Google Drive</option><option value="pikpak">PikPak</option><option value="both">Both Clouds</option></select></label>
+<label><span>Speed limit (MiB/s, 0 = unlimited)</span><input id="limit" type="number" min="0" max="1024" step="0.1" value="0"></label>
+<label><span>Auto enhance</span><select id="auto_enhance"><option value="none">None</option><option value="demosaic_hq">De-mosaic HQ</option><option value="demosaic_ultra">De-mosaic Ultra</option><option value="demosaic_fast">De-mosaic Fast</option><option value="upscale_cinema_1080p">Upscale Cinema 1080p</option><option value="upscale_anime_2x">Upscale Anime 2x</option></select></label>
+<label><span>Auto mux subtitles</span><select id="auto_mux"><option value="none">None</option><option value="softsub">Softsub MP4</option><option value="hardsub">Hardsub MP4</option></select></label>
+<label><span>Auto cloud export</span><select id="auto_export"><option value="none">None</option><option value="gdrive">Google Drive</option><option value="pikpak">PikPak</option><option value="both">Both Clouds</option></select></label>
 <label class="toggle toggle-inline"><input id="delete_after_export" type="checkbox"><span>Auto-clean local after cloud</span></label></div></details>
 </section>
 <section><div class="section-head"><h2 class="title-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg><span>Download Queue</span></h2><div class="actions"><button id="clear-failed" type="button">Clear failed</button><button id="clear" class="icon-btn" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg><span>Clear finished</span></button></div></div>
@@ -97,7 +97,7 @@
 <section id="lib-tips-box" class="tips-card" hidden>
 <div class="section-head head-tight"><h3>Recommended Presets &amp; Workflow</h3><button id="lib-tips-close" type="button">Close</button></div>
 <ul class="tips-list">
-<li><strong>Fast &amp; Natural Thai Subtitles:</strong> Open <strong>Settings</strong> (Admin → AI &amp; Subtitles) to add your Groq + OpenAI keys, then click <strong>✨ Studio → AI Subtitles → Fast &amp; Best Thai</strong> (~3 min for a 2.5h video).</li>
+<li><strong>Fast &amp; Natural Thai Subtitles:</strong> Open <strong>Settings</strong> (Admin → AI &amp; Subtitles) to add your Groq + OpenAI keys, then click <strong>Studio → AI Subtitles → Fast &amp; Best Thai</strong> (~3 min for a 2.5h video).</li>
 <li><strong>Best overall realism (no mosaic):</strong> <code>AI Upscale: Cinema 1080p (+Face)</code>. Choose <code>Cinema 4K (+Face)</code> for 4K displays.</li>
 <li><strong>Best mosaic removal:</strong> <code>De-mosaic: Ultra Stable</code> (Lada <code>v1.2_full</code> + clip 300). Enter <strong>Segments</strong> (e.g. <code>12:00-25:00</code>) or use <strong>Preview 10s</strong> with <strong>Before/After split</strong> first.</li>
 <li><strong>Convert MKV/AVI to MP4:</strong> Use <code>Smart MP4</code> for lossless fast remux or H.264+AAC transcoding.</li>

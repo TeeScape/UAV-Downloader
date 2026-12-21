@@ -1,6 +1,6 @@
 "use strict";
 let token = "", authUser = "admin", activeAdminSec = "overview", timer = null, libTimer = null, ppTimer = null, sysTimer = null, activeTab = "downloads", busy = false, loggingIn = false;
-let lastView = null, session = 0, readSeq = 0, libData = null, editingSubPath = "", subEditorDirty = false, histData = [], wmDragging = false, libPollRender = false;
+let lastView = null, session = 0, readSeq = 0, libData = null, editingSubPath = "", subEditorDirty = false, histData = [], wmDragging = false, libPollRender = false, lastLibSig = "", libSearchTimer = null;
 let fmPath = "", fmData = null, fmEditingPath = "";
 let ppPath = [{id:"", name:"PikPak"}], ppItems = [], ppNext = "", ppTask = {status:"idle"}, ppConvTask = {status:"idle"}, ppExpTask = {status:"idle"};
 const CONVERTOR_URL = "https://convertor.teerapol-k.com/";
@@ -72,6 +72,31 @@ function guardBusy(btn) {
   return btn;
 }
 function node(tag, text, className) {const element=document.createElement(tag); if(text !== undefined)element.textContent=text;if(className)element.className=className;return element;}
+// Inline SVG icons (Lucide-style, built with createElementNS so the strict CSP and DOM-only rendering rules hold).
+const ICONS = {
+  play: ["M6 3l14 9-14 9z"],
+  sparkles: ["M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z", "M19 15v4", "M17 17h4"],
+  zap: ["M13 2L3 14h9l-1 8 10-12h-9l1-8z"],
+  rocket: ["M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z", "M12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z", "M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0", "M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"],
+  server: ["M4 2h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z", "M4 14h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2z", "M6 6h.01", "M6 18h.01"],
+  x: ["M18 6L6 18", "M6 6l12 12"],
+  alert: ["M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3z", "M12 9v4", "M12 17h.01"],
+  folder: ["M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"],
+  film: ["M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z", "M7 3v18", "M3 7.5h4", "M3 12h18", "M3 16.5h4", "M17 3v18", "M17 7.5h4", "M17 16.5h4"],
+  file: ["M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z", "M14 2v4a2 2 0 0 0 2 2h4", "M10 9H8", "M16 13H8", "M16 17H8"],
+  image: ["M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "M21 15l-3.09-3.09a2 2 0 0 0-2.82 0L6 21", "M9 7.5h.01"],
+  box: ["M21 8l-9-5-9 5v8l9 5 9-5z", "M3.3 7L12 12l8.7-5", "M12 22V12"],
+  chevron: ["M6 9l6 6 6-6"]
+};
+function icon(name, className) {
+  if (!document.createElementNS) return node("span", undefined, "ic");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "ic" + (className ? " " + className : ""));
+  for (const d of ICONS[name] || []) { const path = document.createElementNS("http://www.w3.org/2000/svg", "path"); path.setAttribute("d", d); svg.append(path); }
+  return svg;
+}
+function iconBtn(name, text, className) { const b = node("button", undefined, className); b.append(icon(name), node("span", text)); return b; }
 function switchAdminSection(sec) {
   activeAdminSec = sec;
   for (const k of ["overview", "account", "ai", "alerts", "network"]) {
@@ -112,7 +137,9 @@ function renderTasks(d) {
   const list = $("tasks-list"); if (!list || !d) return;
   if ($("tasks-stats")) $("tasks-stats").textContent = d.total_running + " running · " + d.total_queued + " queued";
   const frag = document.createDocumentFragment();
+  const idleLanes = [];
   for (const lane of d.lanes || []) {
+    if (!lane.running && !lane.queued.length && !lane.paused) { idleLanes.push(lane); continue; }
     const box = node("article", undefined, "task-lane");
     const head = node("div", undefined, "task-lane-head");
     const title = node("strong", lane.label + (lane.queued.length ? " · " + lane.queued.length + " queued" : ""));
@@ -152,6 +179,18 @@ function renderTasks(d) {
       box.append(ul);
     }
     frag.append(box);
+  }
+  if (idleLanes.length) {
+    const box = node("article", undefined, "task-lane task-lane-idle");
+    box.append(node("strong", idleLanes.length === (d.lanes || []).length ? "All idle" : "Idle"));
+    const ul = node("ul", undefined, "task-idle-list");
+    for (const lane of idleLanes) {
+      const l = lane.last, li = node("li");
+      li.append(node("span", lane.label, "task-idle-name"));
+      li.append(node("span", l ? "last " + l.status + ": " + l.name + (l.error ? " — " + l.error : "") : "nothing yet", "meta"));
+      ul.append(li);
+    }
+    box.append(ul); frag.append(box);
   }
   list.replaceChildren(frag);
 }
@@ -971,10 +1010,11 @@ function renderLibrary() {
     };
 
     const rowActions = node("div", undefined, "lib-row-actions");
-    const playBtn = node("button", "▶ Play");
+    const playBtn = iconBtn("play", "Play");
     playBtn.type = "button";
     playBtn.onclick = () => openVideoPlayer(v.path);
-    const studioBtn = node("button", isOpen ? "✨ Studio ▾" : "✨ Studio", "studio-btn" + (isOpen ? " open" : " primary"));
+    const studioBtn = iconBtn("sparkles", "Studio", "studio-btn" + (isOpen ? " open" : " primary"));
+    if (isOpen) studioBtn.append(icon("chevron"));
     studioBtn.type = "button";
     studioBtn.onclick = () => {
       if (openStudios.has(v.path)) openStudios.delete(v.path);
@@ -1071,9 +1111,9 @@ function renderLibrary() {
 
       // Tab 1: Smart Subtitle Recipes + Collapsible Custom
       const recipeDefs = [
-        { id: "best", title: "⚡ Fast & Best Thai", price: "~$0.13", desc: "Groq Whisper + GPT-4o-mini · ~3 min, natural Thai", asr: "groq", tx: "openai" },
-        { id: "groq", title: "🚀 1-Key Groq All-in", price: "~$0.15", desc: "Groq Whisper + Groq LLM · 1 key, no 18+ filter", asr: "groq", tx: "groq" },
-        { id: "local", title: "🖥 Free Local VPS", price: "Free", desc: "faster-whisper + Local · 100% private on server", asr: "local", tx: "local" },
+        { id: "best", icon: "zap", title: "Fast & Best Thai", price: "~$0.13", desc: "Groq Whisper + GPT-4o-mini · ~3 min, natural Thai", asr: "groq", tx: "openai" },
+        { id: "groq", icon: "rocket", title: "1-Key Groq All-in", price: "~$0.15", desc: "Groq Whisper + Groq LLM · 1 key, no 18+ filter", asr: "groq", tx: "groq" },
+        { id: "local", icon: "server", title: "Free Local VPS", price: "Free", desc: "faster-whisper + Local · 100% private on server", asr: "local", tx: "local" },
       ];
       const recipeGrid = node("div", undefined, "recipe-cards");
       const recipeBtns = [];
@@ -1088,7 +1128,8 @@ function renderLibrary() {
         const rb = node("button", undefined, "recipe-card");
         rb.type = "button";
         const rtop = node("div", undefined, "rc-top");
-        rtop.append(node("span", rdef.title), node("span", rdef.price, "rc-price"));
+        const rtitle = node("span"); rtitle.append(icon(rdef.icon), node("span", rdef.title));
+        rtop.append(rtitle, node("span", rdef.price, "rc-price"));
         rb.append(rtop, node("div", rdef.desc, "rc-desc"));
         rb.onclick = () => {
           asrSel.value = rdef.asr;
@@ -1297,18 +1338,44 @@ function renderLibrary() {
         }
       };
 
+      const addZoneBtn = () => {
+        const b = node("button", "Add zone"); b.type = "button";
+        b.title = "Add a zone you can size with the numeric fields (keyboard-friendly alternative to dragging)";
+        b.disabled = wst.boxes.length >= 8;
+        b.onclick = () => { if (wst.boxes.length >= 8) return; wst.boxes.push({ x: 0.35, y: 0.82, w: 0.3, h: 0.1 }); renderWmChips(); drawWm(); };
+        return b;
+      };
+      const zoneField = (idx, key, label) => {
+        const wrap = node("label", undefined, "wm-field"); wrap.append(node("span", label));
+        const inp = document.createElement("input");
+        inp.type = "number"; inp.className = "wm-num"; inp.min = "0"; inp.max = "100"; inp.step = "0.5"; inp.inputMode = "decimal";
+        inp.value = String(Math.round(wst.boxes[idx][key] * 1000) / 10);
+        inp.setAttribute("aria-label", "Zone " + (idx + 1) + " " + ({x: "left", y: "top", w: "width", h: "height"})[key] + " (percent of frame)");
+        inp.oninput = () => {
+          const v = parseFloat(inp.value); const b = wst.boxes[idx];
+          if (!b || !isFinite(v)) return;
+          let n = Math.max(0, Math.min(100, v)) / 100;
+          if (key === "w") n = Math.max(0.008, Math.min(n, 1 - b.x));
+          else if (key === "h") n = Math.max(0.008, Math.min(n, 1 - b.y));
+          else if (key === "x") n = Math.min(n, 1 - b.w);
+          else n = Math.min(n, 1 - b.h);
+          b[key] = Number(n.toFixed(4)); drawWm();
+        };
+        inp.onchange = () => { const b = wst.boxes[idx]; if (b) inp.value = String(Math.round(b[key] * 1000) / 10); };
+        wrap.append(inp);
+        return wrap;
+      };
       const renderWmChips = () => {
         wmChips.replaceChildren();
         if (!wst.boxes.length) {
-          wmChips.append(node("span", "No zones selected yet — drag on the video frame above (up to 8 zones).", "meta"));
+          wmChips.append(node("span", "No zones yet — drag on the video frame above, or add one and type its position (up to 8 zones).", "meta"), addZoneBtn());
           return;
         }
         wst.boxes.forEach((b, idx) => {
           const chip = node("span", undefined, "wm-chip");
-          const txt = "Zone #" + (idx + 1) + " (" + Math.round(b.x * 100) + "%," + Math.round(b.y * 100) + "% · " + Math.round(b.w * 100) + "%×" + Math.round(b.h * 100) + "%)";
-          chip.append(node("span", txt));
+          chip.append(node("strong", "#" + (idx + 1), "wm-chip-id"), zoneField(idx, "x", "X"), zoneField(idx, "y", "Y"), zoneField(idx, "w", "W"), zoneField(idx, "h", "H"));
           const xBtn = node("button", "×", "wm-chip-del");
-          xBtn.type = "button"; xBtn.title = "Remove zone #" + (idx + 1);
+          xBtn.type = "button"; xBtn.title = "Remove zone #" + (idx + 1); xBtn.setAttribute("aria-label", "Remove zone " + (idx + 1));
           xBtn.onclick = () => { wst.boxes.splice(idx, 1); renderWmChips(); drawWm(); };
           chip.append(xBtn);
           wmChips.append(chip);
@@ -1319,7 +1386,7 @@ function renderLibrary() {
         const clrBtn = node("button", "Clear All");
         clrBtn.type = "button";
         clrBtn.onclick = () => { wst.boxes = []; renderWmChips(); drawWm(); };
-        wmChips.append(undoBtn, clrBtn);
+        wmChips.append(addZoneBtn(), undoBtn, clrBtn);
       };
 
       const ptrToNorm = ev => {
@@ -1470,7 +1537,9 @@ function renderLibrary() {
   list.replaceChildren(frag);
   updateLibBatchBar();
 }
+function confirmDiscardSub() { return !subEditorDirty || confirm("Discard unsaved subtitle edits?"); }
 async function openSubtitleEditor(relPath, name) {
+  if (editingSubPath && editingSubPath !== relPath && !confirmDiscardSub()) return;
   try {
     notice("");
     const res = await api("/api/library/subtitle/read", {path: relPath});
@@ -1551,7 +1620,7 @@ function renderSubTable() {
     const ta = document.createElement("textarea"); ta.className = "sub-cue-text"; ta.rows = Math.max(1, Math.min(4, c.text.split("\n").length)); ta.value = c.text; ta.spellcheck = false;
     ta.setAttribute("aria-label", "Text of cue " + (i + 1));
     ta.oninput = () => { subCues[i].text = ta.value; syncSubTextFromCues(); };
-    const del = document.createElement("button"); del.type = "button"; del.className = "sub-del"; del.textContent = "✕"; del.title = "Delete cue";
+    const del = document.createElement("button"); del.type = "button"; del.className = "sub-del"; del.append(icon("x")); del.setAttribute("aria-label", "Delete cue " + (i + 1)); del.title = "Delete cue";
     del.onclick = () => { subCues.splice(i, 1); syncSubTextFromCues(); renderSubTable(); };
     row.append(seek, times, ta, del); frag.append(row);
   });
@@ -1586,8 +1655,13 @@ async function refreshLibrary(fromPoll) {
   if (!token) return;
   try {
     libData = await api("/api/library");
-    libPollRender = fromPoll === true;
-    try { renderLibrary(); } finally { libPollRender = false; }
+    // A poll that returns exactly what is already on screen needs no rebuild (keeps scroll, focus and open menus).
+    const sig = JSON.stringify(libData);
+    if (!(fromPoll === true && sig === lastLibSig)) {
+      lastLibSig = sig;
+      libPollRender = fromPoll === true;
+      try { renderLibrary(); } finally { libPollRender = false; }
+    }
     if (
       ((libData.subtitle_task && libData.subtitle_task.status === "running")
         || (libData.enhance_task && libData.enhance_task.status === "running")
@@ -1616,7 +1690,7 @@ async function refreshSystem() {
     const totGb = (Number(s.mem_total || 0) / 1073741824).toFixed(1);
     $("g-ram-val").textContent = totGb > 0 ? usedGb + "/" + totGb + "G" : "--";
     setGaugeBar($("g-ram-fill"), s.mem_pct);
-    $("g-disk-val").textContent = fmtBytes(s.disk_free || 0) + " free" + (s.disk_warning ? " ⚠" : "");
+    $("g-disk-val").textContent = fmtBytes(s.disk_free || 0) + " free" + (s.disk_warning ? " (low)" : "");
     $("g-disk-val").className = "g-disk" + (s.disk_warning ? " warn" : "");
     $("g-disk-val").title = (s.disk_warning ? ("Low disk space (" + Number(s.disk_used_pct || 0).toFixed(1) + "% used)") : "Free disk space") + diskForecastText(s);
     $("sys-gauge").hidden = false;
@@ -1899,7 +1973,7 @@ function renderFiles() {
     updateFmBatchBar();
     return;
   }
-  const iconOf = kind => kind === "dir" ? "📁" : (kind === "video" ? "🎬" : (kind === "text" ? "📄" : (kind === "image" ? "🖼" : "📦")));
+  const iconOf = kind => kind === "dir" ? "folder" : (kind === "video" ? "film" : (kind === "text" ? "file" : (kind === "image" ? "image" : "box")));
   for (const e of filtered) {
     const row = node("div", undefined, "fm-row");
     const left = node("div", undefined, "fm-left");
@@ -1908,7 +1982,7 @@ function renderFiles() {
     chk.checked = fmSelected.has(e.path); chk.setAttribute("aria-label", "Select " + e.name);
     chk.onchange = () => { if (chk.checked) fmSelected.add(e.path); else fmSelected.delete(e.path); updateFmBatchBar(); };
     const info = node("div"); info.style.minWidth = "0";
-    const nameBtn = node("button", iconOf(e.kind) + " " + e.name, "fm-name-btn");
+    const nameBtn = node("button", undefined, "fm-name-btn"); nameBtn.append(icon(iconOf(e.kind)), node("span", e.name));
     nameBtn.type = "button";
     if (e.is_dir) nameBtn.onclick = () => { fmSelected.clear(); loadFiles(e.path); };
     else if (e.kind === "video") nameBtn.onclick = () => openFmPlayer(e.path);
@@ -2168,7 +2242,7 @@ function renderPikPak() {
       pchk.onchange = () => { if (pchk.checked) ppSelected.add(item.id); else ppSelected.delete(item.id); updatePpBatchBar(); };
       nameRow.append(pchk);
     }
-    nameRow.append(node("p", (item.kind === "folder" ? "📁 " : "🎬 ") + item.name, "pp-name"));
+    const ppName = node("p", undefined, "pp-name"); ppName.append(icon(item.kind === "folder" ? "folder" : "film"), node("span", item.name)); nameRow.append(ppName);
     left.append(nameRow);
     const sub = item.kind === "folder" ? "Folder" : fmtBytes(item.size) + (item.mime ? " · " + item.mime : "");
     left.append(node("p", sub, "meta"));
@@ -2274,7 +2348,7 @@ if ($("pp-rec-sub")) $("pp-rec-sub").onclick = () => applyPikPakRecipe("none", "
 if ($("pp-rec-pull")) $("pp-rec-pull").onclick = () => applyPikPakRecipe("none", "none", "none", "none", false);
 updatePikPakSummary();
 $("lib-refresh").onclick=refreshLibrary;
-$("lib-search").oninput=renderLibrary;
+$("lib-search").oninput=()=>{ clearTimeout(libSearchTimer); libSearchTimer=setTimeout(renderLibrary,120); };
 if ($("lib-view-list")) $("lib-view-list").onclick = () => setLibView("list");
 if ($("lib-view-grid")) $("lib-view-grid").onclick = () => setLibView("grid");
 if ($("lib-view-grid")) setLibView(libView);
@@ -2346,7 +2420,8 @@ async function libTagAction(mode) {
 if ($("lib-b-tag-add")) $("lib-b-tag-add").onclick = () => libTagAction("add");
 if ($("lib-b-tag-rm")) $("lib-b-tag-rm").onclick = () => libTagAction("remove");
 if ($("lib-b-tag")) $("lib-b-tag").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); libTagAction("add"); } };
-$("lib-sub-close").onclick=closeSubtitleEditor;
+$("lib-sub-close").onclick=()=>{ if (confirmDiscardSub()) closeSubtitleEditor(); };
+if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("beforeunload", e => { if (subEditorDirty) { e.preventDefault(); e.returnValue = ""; } });
 if ($("lib-sub-text")) $("lib-sub-text").oninput = () => { subEditorDirty = true; };
 $("lib-sub-save").onclick=async()=>{ if(!editingSubPath)return; try{ notice(""); await api("/api/library/subtitle/save",{path:editingSubPath,content:$("lib-sub-text").value}); subEditorDirty = false; notice("Saved " + editingSubPath, true); await refreshLibrary(); }catch(e){notice(e.message);} };
 async function runSubTransform(payload) {
