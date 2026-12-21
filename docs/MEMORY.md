@@ -1,11 +1,11 @@
 # UAV Downloader — Development Memory & Changelog
 
-*Last updated: 2026-12-16 — prod redeployed 23:31 (UTC+7 VPS clock) from the uncommitted working tree on top of `7a675f8`: Rapidgator, extended Self-test, disk forecast, State backup, Library grid/covers. Service boots in ~17 s (502 until then).*
+*Last updated: 2026-12-21 — prod runs `e5319bf` (pushed to `fork/master`): disk-floor hold, error mapping + redacting logger, reliable alerts, `scripts/verify.sh`, three web UI passes. Service boots in ~17 s (502 until then).*
 
 ## Current Deployment Status
 - **Production VPS (`https://uav.teerapol-k.com`):** All features below are deployed, verified (`uav-downloader.service` `active`, HTTP 200), with `faster-whisper` (`large-v3-turbo`) and Lada `lada_mosaic_restoration_model_generic_v1.2_full.pth` installed.
 - **Local Dev (`http://127.0.0.1:8765`):** Running latest code with `./download` and `./state`.
-- **Tests:** `node --check` passed; `tests/test_site_123av.py tests/test_web_*.py tests/test_subtitles_thai.py` **113 passed**; full repository `pytest` **1,664 passed, 6 skipped** (2026-12-16) (note: `test_chinese_reuses_existing_english_without_whisper` only fails on machines whose desktop app config sets `selected_provider=openai-compatible`).
+- **Tests:** `scripts/verify.sh` = syntax + `node --check` + web/UI-contract tests, **276 passed** (2026-12-21); full repository `pytest` **1,810 passed, 6 skipped, 1 failed** (2026-12-21). The one failure, `test_chinese_reuses_existing_english_without_whisper`, fails on the base commit too (it depends on the machine's desktop app config, e.g. `selected_provider=openai-compatible`), so `verify.sh --full` exits non-zero until that test is isolated.
 
 ---
 
@@ -89,7 +89,19 @@
 - Moved that folder to `gdrive:converted/Actress ranking DEC 2026` with `rclone move` (transient unit `uav-drive-move`, `--min-age 10m`, excludes `uav-*/**` `*.part` `.*`; no `--delete-empty-src-dirs` so the downloader keeps using it). Run 1: 178.8 GiB, run 2: 27.0 GiB, 0 errors. Logs `/home/deploy/uav-downloader/drive-move-1.log` + `drive-move.log`.
 - Now: `/` **67% used (194/290 GB, 97 GB free)**; folder has 176 MB left (480 small/temp files). Queue kept downloading during the move.
 
+## Shipped 2026-12-18 → 2026-12-21
+- **Router split** (`web/routes_core.py`, `routes_library.py`, `routes_admin.py`, `routes_files.py`, `routes_get.py`): POST/GET handlers moved out of `server.py` into per-area tables (`POST_ROUTES`, `GET_ROUTES`, handlers `(req, data, ctx)`). Ticket GETs (`/api/cover/`, `/api/frame/`, `/api/stream/`, `/api/dl/`) stay inline in `server.py`.
+- **Disk floor** (`b04485a`): next pending job is held while free space on the download root is under `UAV_DISK_FLOOR_GB` (default 10, `0` disables); re-checks every 60 s and resumes on its own, queue is not halted. `snapshot()` reports `disk_wait`; Downloads tab shows a banner; one `disk_hold` alert per hold.
+- **Error mapping + logger** (`f835974`, `web/errors.py`): `redact()` masks auth headers, URL credentials, secret query params, provider keys and webhook tokens; `map_exception()` keeps existing statuses and turns anything unexpected into JSON 500 `Internal error (ref xxxx)` (GET too). One redacting stderr handler (`UAV_LOG_LEVEL`, default INFO).
+- **Reliable alerts** (`ae4565c`): webhooks retry network errors/timeouts/408/429/5xx (2 s, 10 s); delivery health shown in the Alerts card; `queue_halted` alert once per halt; `web/restarts.py` sends one `restart_loop` alert when the service starts 4 times in 10 minutes.
+- **`scripts/verify.sh`** (`a09c82b`) + **`tests/test_web_ui_contract.py`**: enforces the CSP/DOM rules (no inline style, no `data:`/`blob:` images, no `innerHTML`/`eval(`, no query strings on assets, unique ids, every `/api/...` path in `app.js` has a server route, no emoji in the UI, every icon used is defined).
+- **UI pass 1** (`a09c82b`): visible focus ring, one clear sign-in/expired-session message, polling pauses while the tab is hidden, Settings opens the AI section, failed jobs show the reason instead of an empty progress bar.
+- **UI pass 2** (`9817f47`): downloads stream through a short-lived ticket (`POST /api/library/download-ticket`, `/api/files/download-ticket` → `GET /api/dl/<ticket>`, 6 h, regular files only; videos/subtitles for Library) so the browser no longer buffers a whole video; Library rows keep Play/Studio/→MP4 and move the rest into a "More" menu; phone layout (wrapping tabs, 44 px targets); `api()` maps non-JSON replies to "Server error (status)"; one click at a time on Studio buttons (`guardBusy`); text colours pass 4.5:1 in light and dark; `aria-label` on controls.
+- **UI pass 3** (`e5319bf`): emoji → inline SVG (`icon()` / `iconBtn()` in `app.js`, built with `createElementNS`); Library filter row wraps; recipe cards no longer clip; Tasks view collapses idle lanes into one card; subtitle editor confirms before discarding unsaved edits (+ `beforeunload`); watermark zones have numeric X/Y/W/H fields and an "Add zone" button; Library search debounced and polls that return unchanged data skip the re-render; consistent form labels; CSS for unused classes removed.
+- **Gotcha:** the web server reads `app.js` / `app.css` once at start-up, so restart it after editing static files when previewing locally.
+- **Not done / open:** the 400 seen once in the prod console was not reproducible locally; prod UI after login not re-checked since pass 3 (needs the admin password); duplicated badge/segment CSS not merged.
+
 ## Backlog (planned 2026-12-16)
 - **Phase 1 — Ops:** extend Self-test to rclone/Drive token, PikPak login, Rapidgator token, Lada weights, ffmpeg · disk-growth forecast alert · daily `state/` backup to Drive (skip/encrypt secret files).
 - **Phase 2 — Features:** unified Tasks view (convert/enhance/subtitle/export, reorder/pause) · Library search by code/actress + cover grid + tags · Watch Lists per actress + keyword/duration filter · JA→TH glossary for names + search inside subtitles · retention: delete local after N days once backed up to Drive.
-- **Phase 3 — Tech debt:** split `static/app.js` (2.2k lines; keep CSP `script-src 'self'`, no query strings) · split `server.py` router · more tests for `filemanager`, `task_store`, `rapidgator`, `healthcheck`.
+- **Phase 3 — Tech debt:** split `static/app.js` (2.7k lines; keep CSP `script-src 'self'`, no query strings) · ~~split `server.py` router~~ (done 2026-12-18/21) · more tests for `filemanager`, `task_store`, `rapidgator`, `healthcheck`.
