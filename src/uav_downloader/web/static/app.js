@@ -359,6 +359,7 @@ function render(data) {
   if(view===lastView)return;
   if($("dl-badge")){const n=(data.jobs||[]).filter(j=>j.status==="running"||j.status==="pending"||j.status==="cancelling").length;$("dl-badge").textContent=String(n);$("dl-badge").hidden=!n;}
   $("halted").hidden=!data.halted;
+  if($("disk-wait")){const dw=data.disk_wait;$("disk-wait").hidden=!dw;if(dw&&$("disk-wait-text")){const gb=b=>(Number(b)/1073741824).toFixed(1);$("disk-wait-text").textContent=`Low disk space: ${gb(dw.free_bytes)} GB free, below the ${gb(dw.floor_bytes)} GB floor. New downloads are on hold and start again on their own once space is freed.`;}}
   const container=$("jobs"), fragment=document.createDocumentFragment();
   const openLogs=new Set(), active=document.activeElement;
   let focusedJob=null, focusedControl=null;

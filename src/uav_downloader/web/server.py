@@ -209,6 +209,14 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
 
     if getattr(queue, '_on_job_complete', None) is None:
         queue._on_job_complete = _on_download_complete
+    if hasattr(queue, '_on_disk_wait') and queue._on_disk_wait is None:
+        def _on_disk_wait(free, floor):
+            notifier.notify(
+                'disk_hold', 'Downloads paused: low disk space',
+                f'{free / 1024 ** 3:.1f} GB free, below the {floor / 1024 ** 3:.0f} GB floor. '
+                'The queue resumes on its own once space is freed.',
+            )
+        queue._on_disk_wait = _on_disk_wait
 
     # Auto-resume any persisted subtitle jobs interrupted by a server restart
     for saved_sub in task_store.pop_all('subtitle'):

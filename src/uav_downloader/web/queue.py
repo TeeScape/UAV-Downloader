@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -31,6 +32,8 @@ STATUSES = TERMINAL | {'pending', 'running', 'cancelling'}
 QUALITIES = {'highest', 'lowest', '1080', '720', '480', '360'}
 STORAGE_STOP = 'Storage I/O failed; check the disk, then explicitly resume'
 AUTO_RETRY_DELAYS: tuple[float, ...] = (120.0, 300.0, 900.0, 1800.0, 3600.0)
+DISK_FLOOR_GB = 10.0
+DISK_RECHECK_SECONDS = 60.0
 
 
 _VIDEO_CODE_RE = re.compile(r'(?<![a-z0-9])([a-z]{2,8}-\d{2,6})(?![a-z0-9])', re.IGNORECASE)
@@ -109,6 +112,18 @@ def _parse_retry_delays() -> tuple[float, ...]:
         if math.isfinite(val) and val > 0:
             out.append(val)
     return tuple(out) if out else AUTO_RETRY_DELAYS
+
+
+def _parse_disk_floor() -> int:
+    """Free-space floor in bytes below which no new download starts (0 disables)."""
+    raw = os.environ.get('UAV_DISK_FLOOR_GB', '').strip()
+    try:
+        gb = float(raw) if raw else DISK_FLOOR_GB
+    except ValueError:
+        gb = DISK_FLOOR_GB
+    if not math.isfinite(gb) or gb < 0:
+        gb = DISK_FLOOR_GB
+    return int(gb * 1024 ** 3)
 
 
 def _fmt_retry_delay(seconds: float) -> str:
@@ -295,7 +310,8 @@ def run_download(job, root, cancel, progress):
 
 
 class QueueManager:
-    def __init__(self, root, state_dir, runner=None, autostart=True, retry_delays=None, on_job_complete=None):
+    def __init__(self, root, state_dir, runner=None, autostart=True, retry_delays=None, on_job_complete=None,
+                 disk_floor_bytes=None, free_space=None, on_disk_wait=None):
         self.root = Path(root).resolve()
         self.state_dir = Path(state_dir).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -305,6 +321,10 @@ class QueueManager:
         self._runner = runner or run_download
         self._retry_delays = tuple(retry_delays) if retry_delays is not None else _parse_retry_delays()
         self._on_job_complete = on_job_complete
+        self._disk_floor = _parse_disk_floor() if disk_floor_bytes is None else max(0, int(disk_floor_bytes))
+        self._free_space = free_space or (lambda: shutil.disk_usage(self.root).free)
+        self._on_disk_wait = on_disk_wait
+        self._disk_wait = None  # {'free_bytes', 'floor_bytes'} while new starts are held
         self._jobs = []
         self._halted = False
         self._closed = False
@@ -399,7 +419,8 @@ class QueueManager:
     def snapshot(self):
         with self._condition:
             return {'jobs': self._client_rows(self._jobs), 'halted': self._halted,
-                    'worker_limit': 1}
+                    'worker_limit': 1,
+                    'disk_wait': dict(self._disk_wait) if self._disk_wait else None}
 
     @staticmethod
     def _client_rows(jobs):
@@ -578,15 +599,47 @@ class QueueManager:
             return None
         return max(0.05, min(due_times) - time.time())
 
+    def _disk_space_ok_locked(self):
+        """True when the next download may start; holds (without failing jobs) while free space
+        is under the floor and releases on its own once space returns. Unknown free space never
+        blocks."""
+        if self._disk_floor <= 0:
+            self._disk_wait = None
+            return True
+        try:
+            free = int(self._free_space())
+        except (OSError, ValueError, TypeError):
+            free = None
+        if free is None or free >= self._disk_floor:
+            self._disk_wait = None
+            return True
+        entering = self._disk_wait is None
+        self._disk_wait = {'free_bytes': free, 'floor_bytes': self._disk_floor}
+        if entering and self._on_disk_wait is not None:
+            try:
+                self._on_disk_wait(free, self._disk_floor)
+            except Exception:  # an alert must never stop the queue
+                pass
+        return False
+
     def _work(self):
         while True:
             with self._condition:
                 while not self._closed:
+                    disk_held = False
                     if not self._halted:
                         self._promote_due_retries_locked()
                         if not self._halted and self._next_ready_locked() is not None:
-                            break
+                            if self._disk_space_ok_locked():
+                                break
+                            disk_held = True
+                    if not disk_held:
+                        # Nothing is waiting to start (cancelled, removed, halted): drop a
+                        # stale hold so the UI banner does not outlive it.
+                        self._disk_wait = None
                     timeout = None if self._halted else self._next_retry_timeout_locked()
+                    if disk_held:
+                        timeout = DISK_RECHECK_SECONDS if timeout is None else min(timeout, DISK_RECHECK_SECONDS)
                     self._condition.wait(timeout=timeout)
                 if self._closed:
                     return
