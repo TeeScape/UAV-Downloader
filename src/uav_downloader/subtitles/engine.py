@@ -11,6 +11,7 @@ provider; video and audio always remain on the computer.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -527,6 +528,15 @@ def subtitle_paths(video_path: str) -> dict[str, str]:
         'zh-TW': stem + '.zh-TW.srt',
         'th': stem + '.th.srt',
     }
+
+
+def _name_too_long(path: str) -> bool:
+    """Ask the filesystem itself: limits are bytes on Linux, units on macOS."""
+    try:
+        os.lstat(path)
+    except OSError as exc:
+        return exc.errno == errno.ENAMETOOLONG
+    return False
 
 
 def parse_srt(text: str) -> list[SrtCue]:
@@ -3534,9 +3544,10 @@ def _run_recognition(
 def _atomic_copy(source: str, destination: str) -> None:
     destination_dir = os.path.dirname(destination)
     os.makedirs(destination_dir, exist_ok=True)
+    # A fixed short prefix: names near the 255-byte limit leave no room for
+    # a temporary name derived from the destination.
     descriptor, temp = tempfile.mkstemp(
-        prefix=os.path.basename(destination) + '.',
-        suffix='.tmp', dir=destination_dir)
+        prefix='.uav-write-', suffix='.tmp', dir=destination_dir)
     os.close(descriptor)
     try:
         shutil.copyfile(source, temp)
@@ -3852,7 +3863,7 @@ def _translation_api_endpoint(profile) -> str:
     provider = str(profile.provider)
     model = str(profile.model)
     base_url = str(profile.base_url).rstrip('/')
-    if provider in ('openai', 'openai-compatible'):
+    if provider in ('openai', 'groq', 'openai-compatible'):
         endpoint = (
             base_url if base_url.endswith('/chat/completions')
             else base_url + '/chat/completions'
@@ -5272,9 +5283,10 @@ def _atomic_write_text(destination: str, text: str) -> None:
 def _atomic_write_text_impl(destination: str, text: str) -> None:
     destination_dir = os.path.dirname(destination)
     os.makedirs(destination_dir, exist_ok=True)
+    # A fixed short prefix: names near the 255-byte limit leave no room for
+    # a temporary name derived from the destination.
     descriptor, temp = tempfile.mkstemp(
-        prefix=os.path.basename(destination) + '.',
-        suffix='.tmp', dir=destination_dir)
+        prefix='.uav-write-', suffix='.tmp', dir=destination_dir)
     try:
         handle = os.fdopen(
             descriptor, 'w', encoding='utf-8', newline='\n')
@@ -5489,8 +5501,16 @@ def _translation_signature(profile) -> str:
 
 
 def _subtitle_provenance_path(video_path: str) -> str:
-    return os.path.splitext(os.path.abspath(video_path))[0] + (
-        '.uav-subtitles.json')
+    stem = os.path.splitext(os.path.abspath(video_path))[0]
+    path = stem + '.uav-subtitles.json'
+    if not _name_too_long(path):
+        return path
+    # The .srt files still fit, so keep freshness tracking under a stable
+    # hashed name instead of failing the whole job.
+    digest = hashlib.sha256(
+        os.path.basename(stem).encode('utf-8', 'surrogateescape')).hexdigest()
+    return os.path.join(
+        os.path.dirname(stem), f'.uav-{digest[:32]}.uav-subtitles.json')
 
 
 def _legacy_subtitle_provenance_path(path: str) -> str:
@@ -5843,6 +5863,14 @@ def _generate_subtitles_impl(video_path: str, mode,
         return SubtitleResult(
             source_satisfied_files, (),
             satisfied_by_source=satisfied_by_source)
+
+    # Japanese is always written first as the checkpoint for translations.
+    # Check before recognition, which can run for a long time.
+    if any(_name_too_long(paths[language])
+           for language in {'ja', *requested}):
+        raise SubtitleError(
+            'The video file name is too long to add subtitle files next to '
+            'it; rename the video to something shorter and try again')
 
     profile = recognition_profile()
     asr_signature = _asr_signature(profile)
