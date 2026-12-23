@@ -9,6 +9,7 @@ import pytest
 
 from uav_downloader.subtitles import engine as subtitle_engine
 from uav_downloader.web import pikpak as pikpak_mod
+from uav_downloader.web.library import LibrarySubtitleRunner
 from uav_downloader.web.queue import QueueManager
 from uav_downloader.web.server import make_server
 
@@ -95,6 +96,8 @@ def test_pikpak_ls_and_pull_triggers_thai_subtitle(pp_web, monkeypatch):
     monkeypatch.setattr(pikpak_mod, "run_cli", fake_run_cli)
     monkeypatch.setattr(pikpak_mod.subprocess, "Popen", FakePopen)
     monkeypatch.setattr(subtitle_engine, "generate_subtitles", fake_generate)
+    # A translator is configured: this test is about the pull pipeline.
+    monkeypatch.setattr(LibrarySubtitleRunner, "require_llm_translator", lambda *a, **k: None)
 
     # Status
     status, _, raw = _req(base, "/api/pikpak/status", **auth)

@@ -13,6 +13,7 @@ from . import rapidgator as rapidgator_mod
 class AdminContext:
     task_board: object
     watch_mgr: object
+    subtitle_runner: object
     retention: object
     state_bk: object
     health: object
@@ -80,6 +81,8 @@ def _rapidgator(req, data, ctx):
 
 
 def _watch_add(req, data, ctx):
+    if data.get('subtitle_mode') == 'th':
+        ctx.subtitle_runner.require_llm_translator()
     req._send(200, ctx.watch_mgr.add(data))
 
 
@@ -100,7 +103,13 @@ def _watch_check(req, data, ctx):
 def _watch_update(req, data, ctx):
     if set(data) != {'id', 'settings'} or not isinstance(data['id'], str):
         raise ValueError('Expected id and settings')
-    req._send(200, ctx.watch_mgr.update(data['id'], data['settings']))
+    settings = data['settings']
+    if isinstance(settings, dict) and settings.get('subtitle_mode') == 'th':
+        # The edit form always sends the mode: only a change to Thai is refused.
+        if any(w['id'] == data['id'] and w['subtitle_mode'] != 'th'
+               for w in ctx.watch_mgr.list()['watches']):
+            ctx.subtitle_runner.require_llm_translator()
+    req._send(200, ctx.watch_mgr.update(data['id'], settings))
 
 
 def _watch_toggle(req, data, ctx):

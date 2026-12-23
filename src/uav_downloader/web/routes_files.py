@@ -15,6 +15,7 @@ from . import pikpak as pikpak_mod
 class RouteContext:
     root: Path
     pikpak_runner: object
+    subtitle_runner: object
     lib_tags: object = None  # LibraryTags: keeps tags on rename/move
     issue_ticket: object = None  # one-time download tickets, served by GET /api/dl/<ticket>
 
@@ -110,17 +111,21 @@ _PULL_KEYS = {
 def _pikpak_pull(req, data, ctx):
     if not set(data) <= _PULL_KEYS or 'id' not in data:
         raise ValueError('Expected id and optional pull pipeline settings')
+    subtitle_mode = str(data.get('subtitle_mode') or 'th')
+    direct = data.get('direct_gdrive') is True
+    if subtitle_mode == 'th' and not direct:  # a direct Drive copy makes no subtitles
+        ctx.subtitle_runner.require_llm_translator()
     task = ctx.pikpak_runner.enqueue(
         str(data['id']),
         folder=str(data.get('folder') or ''),
-        subtitle_mode=str(data.get('subtitle_mode') or 'th'),
+        subtitle_mode=subtitle_mode,
         convert_preset=str(data.get('convert_preset') or 'none'),
         enhance_preset=str(data.get('enhance_preset') or 'none'),
         export_dest=str(data.get('export_dest') or 'none'),
         export_folder=str(data.get('export_folder') or ''),
         delete_source=bool(data.get('delete_source', False)),
         delete_after_export=bool(data.get('delete_after_export', False)),
-        direct_gdrive=data.get('direct_gdrive') is True,
+        direct_gdrive=direct,
     )
     req._send(202, {'task': task})
 

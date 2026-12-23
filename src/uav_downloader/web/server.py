@@ -348,7 +348,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         }
         return payload
 
-    route_ctx = routes_files.RouteContext(root=queue.root, pikpak_runner=pikpak_runner, lib_tags=lib_tags,
+    route_ctx = routes_files.RouteContext(root=queue.root, pikpak_runner=pikpak_runner,
+                                          subtitle_runner=subtitle_runner, lib_tags=lib_tags,
                                           issue_ticket=_issue_ticket)
     library_ctx = routes_library.LibraryContext(
         root=queue.root, subtitle_runner=subtitle_runner, groq_store=groq_store,
@@ -361,6 +362,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         queue=queue, notifier=notifier, auth_store=auth_store, admin_runtime=admin_runtime,
         history_log=history_log,
         runners=(subtitle_runner, enhance_runner, convert_runner, export_runner, pikpak_runner),
+        subtitle_runner=subtitle_runner,
     )
     get_ctx = routes_get.GetContext(
         queue=queue, library_payload=_library_payload, rg_store=rg_store, task_board=task_board,
@@ -371,7 +373,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         history_log=history_log, started_at=started_at,
     )
     admin_ctx = routes_admin.AdminContext(
-        task_board=task_board, watch_mgr=watch_mgr, retention=retention, state_bk=state_bk,
+        task_board=task_board, watch_mgr=watch_mgr, subtitle_runner=subtitle_runner,
+        retention=retention, state_bk=state_bk,
         health=health, rg_store=rg_store, glossary_store=glossary_store,
     )
 

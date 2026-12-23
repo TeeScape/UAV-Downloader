@@ -17,12 +17,16 @@ class CoreContext:
     admin_runtime: object
     history_log: object
     runners: tuple  # subtitle, enhance, convert, export, pikpak: checked before temp cleanup
+    subtitle_runner: object
 
 
 def _queue_add(req, data, ctx):
     if set(data) != {'jobs'}:
         raise ValueError('Expected only jobs')
-    added, duplicates = ctx.queue.add_checked(data['jobs'])
+    jobs = data['jobs']
+    if isinstance(jobs, list) and any(isinstance(j, dict) and j.get('subtitle_mode') == 'th' for j in jobs):
+        ctx.subtitle_runner.require_llm_translator()  # refuse before hours of downloading
+    added, duplicates = ctx.queue.add_checked(jobs)
     req._send(201 if added else 200, {'jobs': added, 'duplicates': duplicates})
 
 

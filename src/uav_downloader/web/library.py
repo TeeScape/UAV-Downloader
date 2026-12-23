@@ -849,6 +849,15 @@ class LibrarySubtitleRunner(PausableRunner):
         video = resolve_safe_path(self.root, rel_path, must_exist=True)
         if os.path.isfile(video.with_suffix('.th.srt')):  # False, not an error, for over-long names
             return  # an existing track may be reusable without a translator
+        self.require_llm_translator(translator, per_job=True)
+
+    def require_llm_translator(self, translator: str = 'auto', *, per_job: bool = False) -> None:
+        """Raise ValueError when the chosen translator cannot write Thai.
+
+        ``per_job`` is for the Studio, where a translator can be picked per request.
+        """
+        if self._translator_store is None:
+            return
         from uav_downloader.subtitles import engine as subtitle_engine
         choice = str(translator or 'auto').strip().lower()
         try:
@@ -856,11 +865,11 @@ class LibrarySubtitleRunner(PausableRunner):
         except subtitle_engine.SubtitleError as exc:
             raise ValueError(str(exc)) from exc
         if not profile.uses_api:
-            hint = (
-                'Your Groq key is already saved: pick Groq LLM as the translator.'
-                if subtitle_engine.groq_api_key()
-                else 'Choose OpenAI or Groq in Settings › Translator.'
-            )
+            if per_job and subtitle_engine.groq_api_key():
+                hint = 'Your Groq key is already saved: pick Groq LLM as the translator.'
+            else:
+                hint = 'Choose OpenAI or Groq in Settings › Translator'
+                hint += '.' if per_job else ', or set Subtitles to None.'
             raise ValueError('The local translator cannot write Thai. ' + hint)
 
     def _run_after_done(self, rel_norm: str) -> None:
