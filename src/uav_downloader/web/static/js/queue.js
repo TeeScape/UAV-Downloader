@@ -31,6 +31,10 @@ function render(data) {
     // The reason is the newest log line that is not a bare status word or a retry note.
     const lastLog=(Array.isArray(job.logs) ? job.logs.slice().reverse().map(String).find(l=>l&&!(l in labels)&&l!==job.status&&!l.startsWith("Auto-retry")) : "")||"";
     if((job.status==="failed"||job.status==="interrupted")&&lastLog)card.append(node("p",lastLog,"job-error"));
+    // A saved video whose subtitle step failed: show it without opening the log.
+    const logs=Array.isArray(job.logs) ? job.logs.map(String) : [];
+    const subWarn=job.status==="completed" ? logs.slice(logs.lastIndexOf("running")+1).find(l=>l.startsWith("Subtitles failed:")) : "";
+    if(subWarn)card.append(node("p",subWarn,"job-error"));
     const actions=node("div",undefined,"actions");
     if(scheduled) {const nowBtn=node("button","Start now");nowBtn.dataset.control="start-now";nowBtn.onclick=()=>action("/api/start-now",{id:job.id});actions.append(nowBtn);}
     if(["pending","running"].includes(job.status)) {const button=node("button","Cancel");button.dataset.control="cancel";button.onclick=()=>action("/api/cancel",{id:job.id});actions.append(button);}

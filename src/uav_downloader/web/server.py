@@ -190,6 +190,9 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
     }, state_dir=state_dir)
     def _on_download_complete(job):
         rel_path = str(job.get('output_path') or '').strip()
+        if job.get('subtitle_error'):
+            notifier.notify('failed', f"AI Subtitle ({job.get('subtitle_mode')}) failed",
+                            f"{rel_path or job.get('url', '')}: {job['subtitle_error']}")
         if not rel_path:
             return
         auto_enh = str(job.get('auto_enhance') or 'none').strip()
@@ -205,6 +208,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                     cb = _exp_cb
                 enhance_runner.enqueue(rel_path, auto_enh, preview=False, on_complete=cb)
             elif auto_mux != 'none':
+                if job.get('subtitle_error'):
+                    return  # never mux a leftover .ja.srt in place of the track that failed
                 mux_preset = 'mux_softsub' if auto_mux == 'softsub' else 'burn_hardsub'
                 convert_runner.enqueue(
                     rel_path, mux_preset,

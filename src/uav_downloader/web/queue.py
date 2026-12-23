@@ -16,7 +16,7 @@ import uuid
 from uav_downloader import sites
 from uav_downloader.core.storage import StorageWriteError
 from uav_downloader.core.video_identity import MISSAV_VIDEO_HOSTS
-from .errors import get_logger, log_failure
+from .errors import get_logger, log_failure, public_error
 from .library import VIDEO_EXTENSIONS
 
 _log = get_logger('web.queue')
@@ -234,6 +234,29 @@ def _subtitle_scope():
     return SUBTITLE_SCOPE() if SUBTITLE_SCOPE is not None else nullcontext()
 
 
+def _subtitles_after_download(video_path, job, cancel, progress, **extra):
+    """The video is already saved, so a subtitle failure is a warning, not a failed download."""
+    from uav_downloader.subtitles import engine as subtitle_engine
+    progress(0, 100, 0, 'subtitle')
+    try:
+        with _subtitle_scope():
+            subtitle_engine.generate_subtitles(
+                video_path, mode=job['subtitle_mode'],
+                progress_callback=lambda _stage, pct: progress(0 if pct is None else pct, 100, 0, 'subtitle'),
+                cancel_check=cancel.is_set, **extra)
+    except (StorageWriteError, subtitle_engine.SubtitleCancelled):
+        raise
+    except Exception as exc:
+        if cancel.is_set():
+            raise
+        ref = log_failure(_log, f"Download {job.get('id', '?')}: subtitles failed", exc, traceback=False)
+        # Only the engine's own messages are written for users; others may quote URLs.
+        reason = (public_error(exc, type(exc).__name__, limit=200)
+                  if isinstance(exc, subtitle_engine.SubtitleError) else type(exc).__name__)
+        progress(0, 0, 0, f'warning:{reason} (ref {ref})')
+        progress(100, 100, 0, 'subtitle')  # the job is done; do not leave a part-filled bar
+
+
 def run_download(job, root, cancel, progress):
     """Use the existing adapters, TLS sharing, cancellation and I/O safeguards."""
     from . import rapidgator as _rg
@@ -242,13 +265,7 @@ def run_download(job, root, cancel, progress):
         out = job.get('_rg_output')
         if (ok and out and job.get('subtitle_mode', 'none') != 'none'
                 and Path(out).suffix.lower() in _rg.VIDEO_EXTS):
-            from uav_downloader.subtitles import engine as subtitle_engine
-            progress(0, 100, 0, 'subtitle')
-            with _subtitle_scope():
-                subtitle_engine.generate_subtitles(
-                    out, mode=job['subtitle_mode'],
-                    progress_callback=lambda _stage, pct: progress(0 if pct is None else pct, 100, 0, 'subtitle'),
-                    cancel_check=cancel.is_set)
+            _subtitles_after_download(out, job, cancel, progress)
         return ok
     from uav_downloader.sites import base
     base.speed_limiter.set_limit(job['speed_limit_mib'])
@@ -290,20 +307,10 @@ def run_download(job, root, cancel, progress):
                 progress(100, 100, 0, f'output:{rel_out}')
             except ValueError:
                 pass
-        subtitle_mode = job.get('subtitle_mode', 'none')
-        if ok and subtitle_mode != 'none':
-            from uav_downloader.subtitles import engine as subtitle_engine
-            video_path = site._get_video_savename()
-            progress(0, 100, 0, 'subtitle')
-            with _subtitle_scope():
-                subtitle_engine.generate_subtitles(
-                    video_path,
-                    mode=subtitle_mode,
-                    progress_callback=lambda _stage, pct: progress(
-                        0 if pct is None else pct, 100, 0, 'subtitle'),
-                    cancel_check=cancel.is_set,
-                    source_subtitle_evidence=site.source_subtitle_evidence(),
-                )
+        if ok and job.get('subtitle_mode', 'none') != 'none':
+            _subtitles_after_download(
+                site._get_video_savename(), job, cancel, progress,
+                source_subtitle_evidence=site.source_subtitle_evidence())
         return ok
     finally:
         finished.set()
@@ -578,6 +585,10 @@ class QueueManager:
             if isinstance(unit, str) and unit.startswith('output:'):
                 job['output_path'] = unit[7:]
                 return
+            if isinstance(unit, str) and unit.startswith('warning:'):
+                self._subtitle_error = unit[8:]
+                job['logs'] = (job['logs'] + ['Subtitles failed: ' + unit[8:]])[-30:]
+                return
             values = (done, total, speed)
             if all(type(value) in (int, float) and math.isfinite(value) and value >= 0
                    for value in values):
@@ -677,6 +688,7 @@ class QueueManager:
                     self._event(job, 'failed', 'State storage failed; queue halted')
                     continue
             storage_failed = False
+            self._subtitle_error = ''  # set by this run only, through _progress
             try:
                 completed = self._runner(copy.deepcopy(job), self.root, self._cancel,
                     lambda *args: self._progress(job, *args))
@@ -734,6 +746,15 @@ class QueueManager:
                     )
                 cb = self._on_job_complete
                 job_snap = copy.deepcopy(job) if (cb is not None and final_status == 'completed') else None
+                subtitle_error = self._subtitle_error if final_status == 'completed' else ''
+                if subtitle_error:
+                    if hist is not None:
+                        hist.record('subtitle', 'failed', job.get('output_path') or job.get('url', ''),
+                                    detail=subtitle_error)
+                    if job_snap is not None:
+                        job_snap['subtitle_error'] = subtitle_error
+                        # Keep the local video, or the subtitles could never be made from it.
+                        job_snap['delete_after_export'] = False
             if job_snap is not None and cb is not None:
                 try:
                     cb(job_snap)
