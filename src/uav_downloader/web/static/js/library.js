@@ -229,15 +229,18 @@ function renderLibrary() {
       asrSel.value = ["auto","local","groq"].includes(savedAsr) ? savedAsr : (subCaps.groq_configured ? "groq" : "auto");
     } catch (_) { asrSel.value = subCaps.groq_configured ? "groq" : "auto"; }
     asrSel.onchange = () => { try { localStorage.setItem("uav_asr_engine", asrSel.value); } catch (_) {} };
+    // No translator saved but a Groq key is: "Saved Default" would be local, which cannot write Thai.
+    const defaultTx = subCaps.groq_configured && (subCaps.translator_provider || "local") === "local" && asrSel.value === "groq" ? "groq" : "auto";
     const txSel = node("select");
     txSel.title = "Subtitle Translator (JA → TH)";
-    for (const [val, txt] of [["auto","Translator: Saved Default"],["local","Translator: Local"],["openai","Translator: GPT-4o-mini"],["groq","Translator: Groq LLM"]]) {
+    for (const [val, txt] of [["auto","Translator: Saved Default"],["local","Translator: Local (no Thai)"],["openai","Translator: GPT-4o-mini"],["groq","Translator: Groq LLM"]]) {
       const opt = node("option", txt); opt.value = val; txSel.append(opt);
     }
     try {
       const savedTx = localStorage.getItem("uav_tx_provider");
-      txSel.value = ["auto","local","openai","groq"].includes(savedTx) ? savedTx : "auto";
-    } catch (_) { txSel.value = "auto"; }
+      txSel.value = ["auto","local","openai","groq"].includes(savedTx) ? savedTx : defaultTx;
+    } catch (_) { txSel.value = defaultTx; }
+    if (txSel.value === "local") subSel.value = "ja"; // each re-render rebuilds this row with Thai selected
     txSel.onchange = () => { try { localStorage.setItem("uav_tx_provider", txSel.value); } catch (_) {} };
     const genBtn = node("button", task.status === "running" ? "Queue Sub" : "Generate Sub", "primary");
     genBtn.type = "button";
@@ -502,10 +505,11 @@ function renderLibrary() {
       const recipeDefs = [
         { id: "best", icon: "zap", title: "Fast & Best Thai", price: "~$0.13", desc: "Groq Whisper + GPT-4o-mini · ~3 min, natural Thai", asr: "groq", tx: "openai" },
         { id: "groq", icon: "rocket", title: "1-Key Groq All-in", price: "~$0.15", desc: "Groq Whisper + Groq LLM · 1 key, no 18+ filter", asr: "groq", tx: "groq" },
-        { id: "local", icon: "server", title: "Free Local VPS", price: "Free", desc: "faster-whisper + Local · 100% private on server", asr: "local", tx: "local" },
+        { id: "local", icon: "server", title: "Free Local VPS", price: "Free", desc: "faster-whisper + Local · private, Japanese/English/Chinese only", asr: "local", tx: "local" },
       ];
       const recipeGrid = node("div", undefined, "recipe-cards");
       const recipeBtns = [];
+      let leftThai = txSel.value === "local"; // the local recipe moved the language off Thai; put it back later
       const syncRecipeHighlight = () => {
         for (const item of recipeBtns) {
           const match = (asrSel.value === item.def.asr && txSel.value === item.def.tx) ||
@@ -523,6 +527,8 @@ function renderLibrary() {
         rb.onclick = () => {
           asrSel.value = rdef.asr;
           txSel.value = rdef.tx;
+          if (rdef.tx === "local" && subSel.value === "th") { subSel.value = "ja"; leftThai = true; }
+          else if (rdef.tx !== "local" && leftThai) { if (subSel.value === "ja") subSel.value = "th"; leftThai = false; }
           try { localStorage.setItem("uav_asr_engine", rdef.asr); localStorage.setItem("uav_tx_provider", rdef.tx); } catch (_) {}
           syncRecipeHighlight();
         };

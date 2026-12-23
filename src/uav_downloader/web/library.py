@@ -838,6 +838,31 @@ class LibrarySubtitleRunner(PausableRunner):
                     self._after_done.pop(rel_norm, None)
             raise
 
+    def require_translator(self, rel_path: str, mode: str, translator: str = 'auto') -> None:
+        """Reject a Thai request that cannot succeed, while the user is still looking.
+
+        Only for direct requests: pipeline steps must still queue, because
+        their export runs after the subtitle job ends, even a failed one.
+        """
+        if mode != 'th' or self._translator_store is None:
+            return
+        video = resolve_safe_path(self.root, rel_path, must_exist=True)
+        if os.path.isfile(video.with_suffix('.th.srt')):  # False, not an error, for over-long names
+            return  # an existing track may be reusable without a translator
+        from uav_downloader.subtitles import engine as subtitle_engine
+        choice = str(translator or 'auto').strip().lower()
+        try:
+            profile = self._translator_store.build_profile(None if choice == 'auto' else choice)
+        except subtitle_engine.SubtitleError as exc:
+            raise ValueError(str(exc)) from exc
+        if not profile.uses_api:
+            hint = (
+                'Your Groq key is already saved: pick Groq LLM as the translator.'
+                if subtitle_engine.groq_api_key()
+                else 'Choose OpenAI or Groq in Settings › Translator.'
+            )
+            raise ValueError('The local translator cannot write Thai. ' + hint)
+
     def _run_after_done(self, rel_norm: str) -> None:
         with self._lock:
             callbacks = self._after_done.pop(rel_norm, [])

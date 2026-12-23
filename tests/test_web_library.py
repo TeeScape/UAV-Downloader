@@ -159,6 +159,14 @@ def test_library_generate_subtitle_endpoint(lib_web, monkeypatch):
         return subtitle_engine.SubtitleResult((str(out),), (str(out),))
 
     monkeypatch.setattr(subtitle_engine, "generate_subtitles", fake_generate)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("UAV_TRANSLATION_API_KEY", raising=False)
+
+    # Without an LLM translator the request is refused before it is queued.
+    status, _, raw = _req(base, "/api/library/subtitle/generate", {"path": "clip.mp4", "mode": "th"}, **auth)
+    assert status == 400 and "cannot write Thai" in json.loads(raw)["error"]
+    assert _req(base, "/api/library/subtitle/translator",
+                {"provider": "openai", "openai_api_key": "sk-test-preflight"}, **auth)[0] == 200
 
     status, _, raw = _req(
         base,
@@ -275,6 +283,7 @@ def test_groq_settings_endpoint_and_asr_engine_routing(lib_web, monkeypatch):
         "path": "Yua Mikami/SSIS-001.mp4",
         "mode": "th",
         "asr_engine": "groq",
+        "translator": "groq",
     }, **auth)
     assert status == 202
     deadline = time.time() + 5

@@ -204,6 +204,9 @@ def test_live_translation_progress_and_global_active_tasks(feat_web, monkeypatch
 
     monkeypatch.setattr(subtitle_engine, "generate_subtitles", fake_generate)
 
+    # Thai jobs are only accepted with an LLM translator.
+    assert _req(base, "/api/library/subtitle/translator",
+                {"provider": "openai", "openai_api_key": "sk-test-live"}, **auth)[0] == 200
     st, _, _ = _req(base, "/api/library/subtitle/generate", {"path": "LIVE-01.mp4", "mode": "th"}, **auth)
     assert st == 202
 

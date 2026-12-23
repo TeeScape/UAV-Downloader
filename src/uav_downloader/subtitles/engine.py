@@ -509,6 +509,11 @@ def normalize_subtitle_mode(value) -> str:
     return mode if mode in VALID_SUBTITLE_MODES else 'none'
 
 
+THAI_NEEDS_LLM = (
+    'Thai subtitles require an LLM translation provider '
+    '(choose OpenAI or Groq in Translation Settings)')
+
+
 def subtitle_languages(mode) -> tuple[str, ...]:
     mode = normalize_subtitle_mode(mode)
     if mode == 'all':
@@ -4829,10 +4834,7 @@ def translate_cues(
         _check_cancel(cancel_check)
         return final
     if target_language == 'th':
-        raise SubtitleError(
-            'Thai subtitles require an LLM translation provider '
-            '(configure OpenAI, Anthropic, Gemini, or OpenAI-compatible API '
-            'in Translation Settings)')
+        raise SubtitleError(THAI_NEEDS_LLM)
     raise SubtitleError(
         f'Unsupported local translation pair: '
         f'{source_language} -> {target_language}')
@@ -5950,6 +5952,11 @@ def _generate_subtitles_impl(video_path: str, mode,
                 + source_satisfied_files,
                 (),
                 satisfied_by_source=satisfied_by_source)
+
+        # The local models cannot translate to Thai. Say so before
+        # recognition, which can run for hours, instead of after it.
+        if 'th' in missing and not uses_api:
+            raise SubtitleError(THAI_NEEDS_LLM)
 
         # Once an app-managed file's content hash changes, permanently treat
         # it as user-owned the next time another track writes the manifest.

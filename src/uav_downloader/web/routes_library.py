@@ -96,6 +96,7 @@ def _subtitle_generate(req, data, ctx):
     translator = data.get('translator', 'auto')
     if not isinstance(asr_engine, str) or not isinstance(translator, str):
         raise ValueError('Invalid asr_engine or translator')
+    ctx.subtitle_runner.require_translator(data['path'], data['mode'], translator)
     task = ctx.subtitle_runner.start(
         data['path'], data['mode'],
         asr_engine=asr_engine,
