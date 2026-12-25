@@ -596,6 +596,16 @@ class QueueManager:
                            speed_bps=min(speed, 10**12),
                            unit=unit if unit in {'bytes', 'segments', 'preparing', 'postprocess'} else 'segments')
 
+    def _saved_file(self, job):
+        """Return (path under the root, bytes) of a finished job, or (URL, 0)."""
+        rel_path = str(job.get('output_path') or '')
+        try:
+            if rel_path:
+                return rel_path, (Path(self.root) / rel_path).stat().st_size
+        except OSError:
+            pass
+        return rel_path or job.get('url', ''), 0
+
     def _promote_due_retries_locked(self):
         now = time.time()
         changed = False
@@ -738,12 +748,13 @@ class QueueManager:
                 if hist is not None and final_status in {'completed', 'failed', 'cancelled'}:
                     actress_txt = ', '.join(job.get('actresses') or [])
                     extra = f"{job.get('resolution', 'highest')}" + (f" · {actress_txt}" if actress_txt else '')
-                    hist.record(
-                        'download',
-                        final_status,
-                        job.get('url', ''),
-                        detail=extra if final_status == 'completed' else detail,
-                    )
+                    url = job.get('url', '')
+                    name, size = url, 0
+                    if final_status == 'completed':
+                        name, size = self._saved_file(job)
+                        # The name is now the file, so keep the source findable.
+                        detail = f'{extra} · {url}' if name != url else extra
+                    hist.record('download', final_status, name, detail=detail, size=size)
                 cb = self._on_job_complete
                 job_snap = copy.deepcopy(job) if (cb is not None and final_status == 'completed') else None
                 subtitle_error = self._subtitle_error if final_status == 'completed' else ''

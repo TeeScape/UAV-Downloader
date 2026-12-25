@@ -37,7 +37,7 @@ class History:
     def __init__(self):
         self.rows = []
 
-    def record(self, kind, status, name, detail=''):
+    def record(self, kind, status, name, *, detail='', size=0):
         self.rows.append((kind, status, name, detail))
 
 
@@ -76,7 +76,7 @@ def test_subtitle_error_keeps_the_download_completed_and_the_local_file(tmp_path
     assert done[0]['auto_export'] == 'gdrive' and done[0]['delete_after_export'] is False
     assert done[0]['subtitle_error'].startswith(engine.THAI_NEEDS_LLM)
     assert job['delete_after_export'] is True  # the saved setting is untouched
-    assert rows[0][:3] == ('download', 'completed', URL)
+    assert rows[0][:3] == ('download', 'completed', 'video.mp4')
     assert rows[1][:3] == ('subtitle', 'failed', 'video.mp4')
 
 
