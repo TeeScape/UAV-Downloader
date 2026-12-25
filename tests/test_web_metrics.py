@@ -5,6 +5,7 @@ import json
 import threading
 from urllib.parse import urlsplit
 
+from uav_downloader.web import metrics
 from uav_downloader.web.queue import QueueManager
 from uav_downloader.web.server import make_server
 
@@ -129,3 +130,38 @@ def test_acquire_heavy_lock_serializes_and_supports_cancel():
     cancel3 = threading.Event()
     assert acquire_heavy_lock(lock, cancel3) is True
     lock.release()
+
+
+def _hls_cache(root, name, age_s):
+    folder = root / "Actress" / name
+    folder.mkdir(parents=True)
+    for fn in ("000000.mp4", "000001.mp4.part"):
+        (folder / fn).write_bytes(b"x" * 10)
+    old = time.time() - age_s
+    for p in (*folder.iterdir(), folder):
+        os.utime(p, (old, old))
+    return folder
+
+
+def test_cleanup_removes_only_stale_hls_caches(tmp_path):
+    stale = _hls_cache(tmp_path, ".uav-hls-aaaaaaaaaaaa-1", 4 * 86400)
+    recent = _hls_cache(tmp_path, ".uav-hls-bbbbbbbbbbbb-2", 86400)
+    resumed = _hls_cache(tmp_path, ".uav-hls-cccccccccccc-3", 4 * 86400)
+    os.utime(resumed / "000001.mp4.part")   # one segment written just now
+    video = tmp_path / "Actress" / "keep.mp4"
+    video.write_bytes(b"v")
+    scan = metrics.scan_temp_artifacts(tmp_path)
+    assert [(i["path"], i["size_bytes"]) for i in scan["items"]] == [("Actress/" + stale.name, 20)]
+    res = metrics.cleanup_temp_artifacts(tmp_path)
+    assert res["removed_count"] == 1 and res["freed_bytes"] == 20 and not res["errors"]
+    assert not stale.exists() and video.exists()
+    assert len(list(recent.iterdir())) == len(list(resumed.iterdir())) == 2
+
+
+def test_cleanup_does_not_follow_hls_symlink(tmp_path):
+    outside = _hls_cache(tmp_path / "outside", ".uav-hls-dddddddddddd-4", 9 * 86400)
+    root = tmp_path / "dl"
+    root.mkdir()
+    (root / ".uav-hls-link").symlink_to(outside, target_is_directory=True)
+    assert metrics.cleanup_temp_artifacts(root)["removed_count"] == 0
+    assert len(list(outside.iterdir())) == 2

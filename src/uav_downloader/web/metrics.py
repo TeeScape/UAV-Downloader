@@ -18,6 +18,10 @@ _TEMP_DIR_PREFIXES = ('.enhance_', '.uav_tmp_')
 _TEMP_FILE_PREFIXES = ('.conv_', '.uav_burn_')
 _TEMP_FILE_SUFFIXES = ('.part', '.ytdl', '.tmp')
 _TEMP_MIN_AGE_S = 15 * 60
+# Segment caches of unfinished HLS downloads. A retry resumes from them, so only
+# ones untouched for days count as leftovers.
+_HLS_CACHE_PREFIX = '.uav-hls-'
+_HLS_CACHE_MIN_AGE_S = 3 * 24 * 3600
 
 
 def acquire_heavy_lock(lock: threading.Lock | None, cancelled: threading.Event, on_wait=None) -> bool:
@@ -200,8 +204,20 @@ def _dir_size_bytes(path: Path) -> int:
     return total
 
 
+def _newest_mtime(path: Path) -> float:
+    """Latest change in a flat cache folder; unreadable counts as just changed."""
+    try:
+        newest = path.stat().st_mtime
+        with os.scandir(path) as entries:
+            for entry in entries:
+                newest = max(newest, entry.stat(follow_symlinks=False).st_mtime)
+        return newest
+    except OSError:
+        return time.time()
+
+
 def scan_temp_artifacts(download_root: Path) -> dict:
-    """Find orphaned de-mosaic checkpoints, enhance/convert temp files, and .part files."""
+    """Find orphaned checkpoints, enhance/convert temp files, .part files and stale HLS caches."""
     root = Path(download_root).resolve()
     items: list[dict] = []
     total_bytes = 0
@@ -215,7 +231,10 @@ def scan_temp_artifacts(download_root: Path) -> dict:
             dp = cur / d
             if dp.is_symlink():
                 continue
-            if _is_temp_dir(d):
+            is_hls = d.startswith(_HLS_CACHE_PREFIX)
+            if is_hls and time.time() - _newest_mtime(dp) < _HLS_CACHE_MIN_AGE_S:
+                continue  # still resumable: leave its .part files alone too
+            if is_hls or _is_temp_dir(d):
                 sz = _dir_size_bytes(dp)
                 total_bytes += sz
                 items.append({

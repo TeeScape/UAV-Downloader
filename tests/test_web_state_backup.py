@@ -2,6 +2,8 @@ import json
 import tarfile
 from types import SimpleNamespace
 
+import pytest
+
 from uav_downloader.web import converter, state_backup as sb
 
 
@@ -71,3 +73,37 @@ def test_folder_env_is_validated(monkeypatch):
     assert sb.backup_folder() == 'uav-state-backup'
     monkeypatch.setenv('UAV_STATE_BACKUP_FOLDER', 'backups/uav')
     assert sb.backup_folder() == 'backups/uav'
+
+
+class _Stop(Exception):
+    pass
+
+
+def _sleeps(bk, monkeypatch, results):
+    """Run the scheduler loop with canned run() results; return every wait it asked for."""
+    waits, left = [], list(results)
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) > len(results):
+            raise _Stop
+    monkeypatch.setattr(sb.time, 'sleep', sleep)
+    monkeypatch.setattr(bk, 'run', lambda: {'ok': left.pop(0)})
+    with pytest.raises(_Stop):
+        bk._loop()
+    return waits
+
+
+def test_failed_backup_is_retried_before_the_next_day(tmp_path, monkeypatch):
+    bk = sb.StateBackup(_state(tmp_path), autostart=False)
+    day = sb.INTERVAL_SECONDS
+    assert _sleeps(bk, monkeypatch, [False, True, False, False, False, False, None]) == [
+        sb.FIRST_RUN_DELAY, 1800, day, 1800, 7200, day, day, day]
+
+
+def test_restart_after_a_failure_retries_soon(tmp_path, monkeypatch):
+    d = _state(tmp_path)
+    for ok, expected in ((False, sb.RETRY_DELAYS[0]), (True, sb.INTERVAL_SECONDS)):
+        (d / 'backup.json').write_text(json.dumps({'last_run': 1000, 'ok': ok}))
+        bk = sb.StateBackup(d, clock=lambda: 1000.0, autostart=False)
+        assert _sleeps(bk, monkeypatch, []) == [expected]

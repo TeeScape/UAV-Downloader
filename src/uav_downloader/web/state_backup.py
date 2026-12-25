@@ -25,6 +25,7 @@ SECRET_FILES = ('auth.json', 'groq_settings.json', 'translation_llm.json', 'noti
 KEEP_DAYS = 14
 INTERVAL_SECONDS = 24 * 3600
 FIRST_RUN_DELAY = 20 * 60
+RETRY_DELAYS = (30 * 60, 2 * 3600)  # after a failed run, then back to daily
 _FOLDER_RE = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_ .-]{0,80}(/[A-Za-z0-9_][A-Za-z0-9_ .-]{0,80}){0,4}$')
 
 
@@ -162,8 +163,15 @@ class StateBackup:
 
     def _loop(self) -> None:
         last = float(self._state.get('last_run') or 0)
-        delay = max(FIRST_RUN_DELAY, last + INTERVAL_SECONDS - self._clock()) if last else FIRST_RUN_DELAY
+        wait = INTERVAL_SECONDS if self._state.get('ok') is not False else RETRY_DELAYS[0]
+        delay = max(FIRST_RUN_DELAY, last + wait - self._clock()) if last else FIRST_RUN_DELAY
+        failures = 0
         while True:
             time.sleep(delay)
-            self.run()
-            delay = INTERVAL_SECONDS
+            failures = failures + 1 if self.run()['ok'] is False else 0
+            delay = self._next_delay(failures)
+
+    @staticmethod
+    def _next_delay(failures: int) -> float:
+        """Drive timeouts are usually brief: retry twice before waiting a full day."""
+        return RETRY_DELAYS[failures - 1] if 0 < failures <= len(RETRY_DELAYS) else INTERVAL_SECONDS
