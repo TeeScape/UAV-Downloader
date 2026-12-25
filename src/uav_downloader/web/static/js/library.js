@@ -112,7 +112,7 @@ function renderLibrary() {
     const xq = xtask.queued ? " (+" + xtask.queued + " queued)" : "";
     renderTaskBanner($("lib-exp-banner"), "Exporting to " + xtask.dest + ": " + (xtask.stage || xtask.path) + " (" + (xtask.percent || 0) + "%)" + xq, false, "export", xtask.percent);
   } else if (xtask.status === "completed") {
-    const cl = xtask.deleted_local ? " · local cleaned" : "";
+    const cl = xtask.deleted_local ? " · local cleaned" : xtask.kept_in_use ? " · local kept (another task uses it)" : "";
     renderTaskBanner($("lib-exp-banner"), "Exported " + (xtask.file_count || 1) + " file(s) to " + ((xtask.uploaded_to || []).join(" & ") || xtask.dest) + cl, false, "");
   } else if (xtask.status === "failed" || xtask.status === "cancelled") {
     renderTaskBanner($("lib-exp-banner"), "Cloud export " + xtask.status + " for " + xtask.path + ": " + (xtask.error || "Unknown error"), true, "");
@@ -1053,7 +1053,13 @@ if ($("lib-b-sub")) $("lib-b-sub").onclick = () => {
 };
 if ($("lib-b-cloud")) $("lib-b-cloud").onclick = () => {
   const dest = ($("lib-b-dest") && $("lib-b-dest").value) || "gdrive";
-  runLibBatch("Send to Cloud", Array.from(libSelected), (p) => api("/api/library/export", {path: p, dest, include_subtitles: true}));
+  const items = Array.from(libSelected), box = $("lib-b-clean"), clean = !!(box && box.checked);
+  if (clean) {
+    const bytes = items.reduce((sum, p) => sum + ((libVideoByPath(p) || {}).size || 0), 0);
+    if (!confirm("Upload " + items.length + " video(s) (" + fmtBytes(bytes) + "), then delete each one and its subtitles from the server once its upload succeeds?")) return;
+    box.checked = false;
+  }
+  runLibBatch("Send to Cloud", items, (p) => api("/api/library/export", {path: p, dest, include_subtitles: true, delete_after_export: clean}));
 };
 if ($("lib-b-del")) $("lib-b-del").onclick = () => {
   const items = Array.from(libSelected);

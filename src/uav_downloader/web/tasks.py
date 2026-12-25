@@ -112,6 +112,15 @@ class TaskBoard:
         return {'lanes': lanes, 'total_running': sum(1 for l in lanes if l['running']),
                 'total_queued': sum(len(l['queued']) for l in lanes)}
 
+    def uses(self, rel_path: str, *, ignore: str = '') -> bool:
+        """True when a running or queued task (other than kind `ignore`) works on this file."""
+        for lane in self.snapshot()['lanes']:
+            if lane['kind'] == ignore:
+                continue
+            if any(t['name'] == rel_path for t in [lane['running'], *lane['queued']] if t):
+                return True
+        return False
+
     def _find(self, r, item_id: str) -> int:
         for i, it in enumerate(r._queue):
             if format(id(it), 'x') == item_id:

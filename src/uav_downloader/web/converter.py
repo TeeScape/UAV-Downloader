@@ -642,6 +642,8 @@ class CloudExportRunner(PausableRunner):
         self.root = Path(root).resolve()
         self._notifier = notifier
         self._history = history
+        # rel_path -> bool: another task still needs the local file, so auto-clean keeps it.
+        self.in_use: Callable[[str], bool] = lambda rel_path: False
         self._lock = threading.RLock()
         self._state: dict[str, Any] = {'status': 'idle', 'queued': 0}
         self._queue: list[dict[str, Any]] = []
@@ -811,7 +813,9 @@ class CloudExportRunner(PausableRunner):
                         done_ops += 1
                     uploaded_to.append(f'GDrive:{folder_path}')
             cleaned = False
-            if item.get('delete_after_export'):
+            size = target.stat().st_size if target.is_file() else 0
+            kept = bool(item.get('delete_after_export')) and self.in_use(item['rel_path'])
+            if item.get('delete_after_export') and not kept:
                 video_path = files[0]
                 # Another video with the same stem (x.mkv beside x.mp4) still
                 # uses these subtitles: only remove the exported video then.
@@ -835,18 +839,22 @@ class CloudExportRunner(PausableRunner):
                     'uploaded_to': uploaded_to,
                     'file_count': len(files),
                     'deleted_local': cleaned,
+                    'kept_in_use': kept,
                     'finished_at': int(time.time()),
                 })
             if self._notifier:
                 self._notifier.notify(
                     'completed',
                     f'Cloud Export completed ({", ".join(uploaded_to)})',
-                    item['rel_path'] + (' (local file cleaned)' if cleaned else ''),
+                    item['rel_path'] + (' (local file cleaned)' if cleaned else '')
+                    + (' (local file kept: another task uses it)' if kept else ''),
                 )
             if self._history:
                 self._history.record(
                     'export', 'completed', item['rel_path'],
-                    detail=', '.join(uploaded_to) + (' (local cleaned)' if cleaned else ''),
+                    detail=', '.join(uploaded_to) + (' (local cleaned)' if cleaned else '')
+                    + (' (local kept: another task uses it)' if kept else ''),
+                    size=size,
                 )
         except Exception as exc:
             cancelled = self._cancelled.is_set()

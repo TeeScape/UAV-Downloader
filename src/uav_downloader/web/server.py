@@ -188,6 +188,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         'subtitle': subtitle_runner, 'convert': convert_runner, 'enhance': enhance_runner,
         'export': export_runner, 'pikpak': pikpak_runner,
     }, state_dir=state_dir)
+    export_runner.in_use = lambda rel: task_board.uses(rel, ignore='export')
     def _on_download_complete(job):
         rel_path = str(job.get('output_path') or '').strip()
         if job.get('subtitle_error'):
