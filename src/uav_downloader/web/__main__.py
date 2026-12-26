@@ -31,6 +31,7 @@ def main():
     try:
         server = make_server(host, port, token, queue, hosts, username=username, password=password)
         def shutdown(*_args):
+            server.on_stopping()
             threading.Thread(target=server.shutdown, daemon=True).start()
         for signum in (signal.SIGINT, signal.SIGTERM):
             signal.signal(signum, shutdown)

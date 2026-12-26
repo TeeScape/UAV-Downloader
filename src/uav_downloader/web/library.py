@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 from .errors import get_logger, log_failure, public_error
-from .runner_pause import PausableRunner
+from .runner_pause import ExportStep, ResumableRunner
 
 _log = get_logger('web.library')
 
@@ -766,14 +766,17 @@ class TranslationLlmStore:
         )
 
 
-class LibrarySubtitleRunner(PausableRunner):
+class LibrarySubtitleRunner(ResumableRunner):
     """Single-worker queued background AI subtitle generator for VPS videos."""
+
+    KIND = 'subtitle'
+    export_runner = None  # needed to restore a saved "then export" step
 
     def __init__(self, root: Path, *, notifier=None, history=None, task_store=None, translator_store=None):
         self.root = Path(root).resolve()
         self._notifier = notifier
         self._history = history
-        self._task_store = task_store
+        self._init_resume(task_store)
         self._translator_store = translator_store
         self._lock = threading.RLock()
         self._state: dict = {'status': 'idle', 'queued': 0}
@@ -781,34 +784,31 @@ class LibrarySubtitleRunner(PausableRunner):
         # rel_path -> callbacks to run once that video's subtitle job ends
         # (pipeline steps such as cloud export that need the .srt first).
         self._after_done: dict[str, list] = {}
-        self._cancel = threading.Event()
+        self._cancel = self._cancelled = threading.Event()
         self._thread: threading.Thread | None = None
 
-    def _persist_locked(self) -> None:
-        if self._task_store is None:
-            return
-        jobs: list[dict] = []
-        if self._state.get('status') == 'running' and self._state.get('path'):
-            jobs.append({
-                'path': self._state['path'],
-                'mode': self._state.get('mode', 'th'),
-                'asr_engine': self._state.get('asr_engine', 'auto'),
-                'translator': self._state.get('translator', 'auto'),
-            })
-        for _, rel_norm, mode, asr_engine, translator in self._queue:
-            jobs.append({
-                'path': rel_norm,
-                'mode': mode,
-                'asr_engine': asr_engine,
-                'translator': translator,
-            })
-        self._task_store.set_jobs('subtitle', jobs)
+    def _save_item(self, item: tuple) -> dict:
+        _video, rel_norm, mode, asr_engine, translator = item
+        job = {'path': rel_norm, 'mode': mode, 'asr_engine': asr_engine, 'translator': translator}
+        steps = [cb.spec for cb in self._after_done.get(rel_norm, []) if hasattr(cb, 'spec')]
+        return {**job, 'export': steps[0]} if steps else job
+
+    def _restore_item(self, saved: dict) -> None:
+        path, step = str(saved.get('path') or ''), saved.get('export')
+        if path in self._after_done:
+            step = None  # two jobs for one video share the step: run it once
+        self.start(
+            path, str(saved.get('mode') or 'th'),
+            asr_engine=str(saved.get('asr_engine') or 'auto'), translator=str(saved.get('translator') or 'auto'),
+            on_done=ExportStep(self.export_runner, **step, rel_path=path) if step else None,
+        )
 
     def cancel(self) -> dict:
         with self._lock:
             self._queue.clear()
             self._after_done.clear()  # cancelled pipelines do not export/delete
             self._cancel.set()
+            self._current = None
             if self._state.get('status') == 'running':
                 self._state['stage'] = 'cancelling'
             self._persist_locked()
@@ -917,6 +917,7 @@ class LibrarySubtitleRunner(PausableRunner):
     def _start_locked(self, item: tuple) -> None:
         video, rel_norm, mode, engine_choice, tx_choice = item
         self._cancel.clear()
+        self._current = item
         self._state = {
             'status': 'running',
             'path': rel_norm,
@@ -950,11 +951,12 @@ class LibrarySubtitleRunner(PausableRunner):
                     self._state['status'] = 'failed'
                     self._state['stage'] = 'failed'
                     self._state['error'] = f'Internal error ({type(exc).__name__}, ref {ref})'
+            if self._closing.is_set():
+                return  # stopping: restore() repeats this job with its follow-up steps
             self._run_after_done(rel_norm)
             with self._lock:
-                if self._queue and not self._paused:
-                    next_item = self._queue.pop(0)
-                    self._cancel.clear()  # a cancel of the previous item must not leak
+                if self._finish_locked():
+                    next_item = self._next_locked()
                     self._state = {
                         'status': 'running',
                         'path': next_item[1],
@@ -1025,6 +1027,8 @@ class LibrarySubtitleRunner(PausableRunner):
             if self._history:
                 self._history.record('subtitle', 'completed', rel_norm, detail=f'lang={mode}')
         except Exception as exc:
+            if self._stopping():
+                return
             cancelled = self._cancel.is_set()
             with self._lock:
                 self._state.update({

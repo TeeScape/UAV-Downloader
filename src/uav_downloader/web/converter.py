@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from .library import IMAGE_EXTENSIONS, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, resolve_safe_path, sanitize_segment
 from .errors import get_logger, log_failure, public_error
-from .runner_pause import PausableRunner
+from .runner_pause import ExportStep, ResumableRunner
 
 _log = get_logger('web.converter')
 
@@ -639,21 +639,37 @@ def _upload_file_to_gdrive(
         raise ValueError(f'Google Drive upload failed: {reason}')
 
 
-class CloudExportRunner(PausableRunner):
-    """Single-worker queued background uploader to PikPak and/or Google Drive."""
+class CloudExportRunner(ResumableRunner):
+    """Single-worker queued background uploader to PikPak and/or Google Drive.
 
-    def __init__(self, root: Path, *, notifier=None, history=None):
+    After a restart rclone skips a file that already arrived, so a repeat is cheap.
+    """
+
+    KIND = 'export'
+
+    def __init__(self, root: Path, *, notifier=None, history=None, task_store=None):
         self.root = Path(root).resolve()
         self._notifier = notifier
         self._history = history
+        self._init_resume(task_store)
         # rel_path -> bool: another task still needs the local file, so auto-clean keeps it.
         self.in_use: Callable[[str], bool] = lambda rel_path: False
+        # Called with the Drive path of each video that finished uploading.
+        self.on_uploaded: Callable[[str], None] = lambda remote_path: None
         self._lock = threading.RLock()
         self._state: dict[str, Any] = {'status': 'idle', 'queued': 0}
         self._queue: list[dict[str, Any]] = []
         self._thread: threading.Thread | None = None
         self._cancelled = threading.Event()
         self._active_proc: Any = None
+
+    def _save_item(self, item: dict[str, Any]) -> dict[str, Any]:
+        return {'path': item['rel_path'], **{key: item[key] for key in (
+            'dest', 'remote_folder', 'include_subtitles', 'delete_after_export')}}
+
+    def _restore_item(self, saved: dict[str, Any]) -> None:
+        self.enqueue(saved['path'], saved['dest'], remote_folder=saved['remote_folder'],
+                     include_subtitles=saved['include_subtitles'], delete_after_export=saved['delete_after_export'])
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -665,6 +681,8 @@ class CloudExportRunner(PausableRunner):
         with self._lock:
             self._queue.clear()
             self._cancelled.set()
+            self._current = None  # a cancelled task must not come back after a restart
+            self._persist_locked()
             if self._state.get('status') == 'running':
                 self._state['stage'] = 'cancelling'
             proc = self._active_proc
@@ -708,12 +726,15 @@ class CloudExportRunner(PausableRunner):
         with self._lock:
             if self._state.get('status') == 'running' or self._paused or self._worker_busy_locked():
                 self._queue.append(item)
+                self._persist_locked()
                 return self.snapshot()
             self._start_locked(item)
+            self._persist_locked()
             return self.snapshot()
 
     def _start_locked(self, item: dict[str, Any]) -> None:
         self._cancelled.clear()
+        self._current = item
         self._state = {
             'status': 'running',
             'path': item['rel_path'],
@@ -744,9 +765,8 @@ class CloudExportRunner(PausableRunner):
                     self._state['stage'] = 'failed'
                     self._state['error'] = f'Internal error ({type(exc).__name__}, ref {ref})'
             with self._lock:
-                if self._queue and not self._paused:
-                    nxt = self._queue.pop(0)
-                    self._cancelled.clear()  # a cancel of the previous item must not leak
+                if self._finish_locked():
+                    nxt = self._next_locked()
                     self._state = {
                         'status': 'running',
                         'path': nxt['rel_path'],
@@ -760,6 +780,7 @@ class CloudExportRunner(PausableRunner):
                 else:
                     current = None
                     self._worker_thread = None  # decided to exit, under the lock
+                self._persist_locked()
 
     def _set_stage(self, stage: str, percent: int | None = None) -> None:
         with self._lock:
@@ -816,6 +837,7 @@ class CloudExportRunner(PausableRunner):
                         )
                         done_ops += 1
                     uploaded_to.append(f'GDrive:{folder_path}')
+                    self.on_uploaded(f'{folder_path}/{target.name}')
             cleaned = False
             size = target.stat().st_size if target.is_file() else 0
             kept = bool(item.get('delete_after_export')) and self.in_use(item['rel_path'])
@@ -869,6 +891,8 @@ class CloudExportRunner(PausableRunner):
                     size=size,
                 )
         except Exception as exc:
+            if self._stopping():
+                return
             cancelled = self._cancelled.is_set()
             with self._lock:
                 self._state.update({
@@ -887,10 +911,12 @@ class CloudExportRunner(PausableRunner):
                 )
 
 
-class ConvertRunner(PausableRunner):
+class ConvertRunner(ResumableRunner):
     """Single-worker queued FFmpeg converter (MKV/AVI/WMV -> MP4) with pipeline chaining."""
 
-    def __init__(self, root: Path, *, enhance_runner=None, subtitle_runner=None, export_runner: CloudExportRunner | None = None, notifier=None, history=None, heavy_lock: threading.Lock | None = None):
+    KIND = 'convert'
+
+    def __init__(self, root: Path, *, enhance_runner=None, subtitle_runner=None, export_runner: CloudExportRunner | None = None, notifier=None, history=None, heavy_lock: threading.Lock | None = None, task_store=None):
         self.root = Path(root).resolve()
         self._enhance_runner = enhance_runner
         self._subtitle_runner = subtitle_runner
@@ -898,12 +924,37 @@ class ConvertRunner(PausableRunner):
         self._notifier = notifier
         self._history = history
         self._heavy_lock = heavy_lock
+        self._init_resume(task_store)
         self._lock = threading.RLock()
         self._state: dict[str, Any] = {'status': 'idle', 'queued': 0}
         self._queue: list[dict[str, Any]] = []
         self._thread: threading.Thread | None = None
         self._cancelled = threading.Event()
         self._active_proc: Any = None
+
+    _SAVED = ('preset', 'delete_source', 'then_enhance', 'then_subtitle', 'export_dest', 'export_folder',
+              'delete_after_export', 'font_size', 'start_time', 'end_time')
+
+    def _save_item(self, item: dict[str, Any]) -> dict[str, Any]:
+        sub = item['sub_path']
+        return {'path': item['rel_path'], 'sub_path': sub.relative_to(self.root).as_posix() if sub else '',
+                **{key: item[key] for key in self._SAVED}}
+
+    def _restore_item(self, saved: dict[str, Any]) -> None:
+        self.enqueue(saved['path'], sub_path=saved['sub_path'], **{key: saved[key] for key in self._SAVED})
+
+    def restore(self) -> None:
+        # Nothing converts yet, so temp files beside the interrupted video are leftovers.
+        saved = self._task_store.snapshot().get(self.KIND, []) if self._task_store is not None else []
+        for job in saved[:1]:
+            try:
+                folder = resolve_safe_path(self.root, str(job.get('path') or ''), must_exist=True).parent
+                for left in folder.glob('.conv_*'):
+                    if left.is_file() and not left.is_symlink():
+                        left.unlink()
+            except (OSError, ValueError):
+                pass
+        super().restore()
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -915,6 +966,8 @@ class ConvertRunner(PausableRunner):
         with self._lock:
             self._queue.clear()
             self._cancelled.set()
+            self._current = None  # a cancelled task must not come back after a restart
+            self._persist_locked()
             if self._state.get('status') == 'running':
                 self._state['stage'] = 'cancelling'
             proc = self._active_proc
@@ -992,12 +1045,15 @@ class ConvertRunner(PausableRunner):
         with self._lock:
             if self._state.get('status') == 'running' or self._paused or self._worker_busy_locked():
                 self._queue.append(item)
+                self._persist_locked()
                 return self.snapshot()
             self._start_locked(item)
+            self._persist_locked()
             return self.snapshot()
 
     def _start_locked(self, item: dict[str, Any]) -> None:
         self._cancelled.clear()
+        self._current = item
         self._state = {
             'status': 'running',
             'path': item['rel_path'],
@@ -1028,9 +1084,8 @@ class ConvertRunner(PausableRunner):
                     self._state['stage'] = 'failed'
                     self._state['error'] = f'Internal error ({type(exc).__name__}, ref {ref})'
             with self._lock:
-                if self._queue and not self._paused:
-                    nxt = self._queue.pop(0)
-                    self._cancelled.clear()  # a cancel of the previous item must not leak
+                if self._finish_locked():
+                    nxt = self._next_locked()
                     self._state = {
                         'status': 'running',
                         'path': nxt['rel_path'],
@@ -1044,6 +1099,7 @@ class ConvertRunner(PausableRunner):
                 else:
                     current = None
                     self._worker_thread = None  # decided to exit, under the lock
+                self._persist_locked()
 
     def _run_one(self, item: dict[str, Any]) -> None:
         video: Path = item['video']
@@ -1179,10 +1235,7 @@ class ConvertRunner(PausableRunner):
             if then_sub and then_sub != 'none' and self._subtitle_runner is not None:
                 on_done = None
                 if (not then_enh or then_enh == 'none') and export_dest != 'none' and self._export_runner is not None:
-                    def on_done(r=rel_out, d=export_dest, f=export_folder, da=del_after):
-                        self._export_runner.enqueue(
-                            r, d, remote_folder=f, include_subtitles=True, delete_after_export=da,
-                        )
+                    on_done = ExportStep(self._export_runner, export_dest, export_folder, del_after, rel_out)
                 try:
                     self._subtitle_runner.start(rel_out, then_sub, on_done=on_done)
                     export_now = on_done is None
@@ -1192,11 +1245,7 @@ class ConvertRunner(PausableRunner):
             if then_enh and then_enh != 'none' and self._enhance_runner is not None:
                 cb = None
                 if export_dest != 'none' and self._export_runner is not None:
-                    def _export_after_enhance(enh_rel: str, d=export_dest, f=export_folder, da=del_after):
-                        self._export_runner.enqueue(
-                            enh_rel, d, remote_folder=f, include_subtitles=True, delete_after_export=da,
-                        )
-                    cb = _export_after_enhance
+                    cb = ExportStep(self._export_runner, export_dest, export_folder, del_after)
                 try:
                     self._enhance_runner.enqueue(rel_out, then_enh, preview=False, on_complete=cb)
                 except Exception:
@@ -1210,6 +1259,8 @@ class ConvertRunner(PausableRunner):
                 except Exception:
                     pass
         except Exception as exc:
+            if self._stopping():
+                return
             cancelled = self._cancelled.is_set()
             with self._lock:
                 self._active_proc = None

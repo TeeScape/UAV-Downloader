@@ -10,6 +10,13 @@ at startup.
 """
 from __future__ import annotations
 
+import json
+import threading
+
+from .errors import get_logger, log_failure
+
+_log = get_logger('runner')
+
 
 class PausableRunner:
     _paused = False
@@ -41,3 +48,107 @@ class PausableRunner:
                 item = self._queue.pop(0)
                 self._start_locked(item)
                 self._persist_if_any_locked()
+
+
+class ExportStep:
+    """Pipeline step "then send it to the cloud": callable, and savable unlike a closure."""
+
+    def __init__(self, runner, dest: str, folder: str = '', delete_after: bool = False, rel_path: str = ''):
+        self._runner, self._rel_path = runner, rel_path
+        self.spec = {'dest': dest, 'folder': folder, 'delete_after': bool(delete_after)}
+
+    def __call__(self, rel_path: str = '') -> None:
+        self._runner.enqueue(
+            rel_path or self._rel_path, self.spec['dest'], remote_folder=self.spec['folder'],
+            include_subtitles=True, delete_after_export=self.spec['delete_after'],
+        )
+
+
+class ResumableRunner(PausableRunner):
+    """Saves the running and queued tasks in a TaskStore and starts them again after a restart.
+
+    A subclass sets `KIND`, implements `_save_item(item)` (a JSON-safe dict, or None for a task
+    not worth repeating) and `_restore_item(saved)`, and keeps `_current` through
+    `_start_locked` / `_finish_locked` / `_next_locked`.
+    """
+
+    KIND = ''
+    MAX_CRASHES = 3   # a task running during this many crashes is dropped, not started again
+    STOP_GRACE = 1.0  # seconds a failed task waits to learn that the service is stopping
+
+    def _init_resume(self, store) -> None:
+        self._task_store = store
+        self._current = None
+        self._closing = threading.Event()
+        self._graceful = False
+        self._crashes: dict[str, int] = {}
+
+    def _save_item(self, item):
+        raise NotImplementedError
+
+    def _restore_item(self, saved: dict) -> None:
+        raise NotImplementedError
+
+    @staticmethod
+    def _job_key(job: dict) -> str:
+        # Without the parts that change while a job runs.
+        return json.dumps({k: v for k, v in job.items() if k not in ('partial', 'export')}, sort_keys=True, ensure_ascii=False)
+
+    def _persist_locked(self) -> None:
+        if self._task_store is None or self._closing.is_set():
+            return
+        jobs = []
+        for item in ([self._current] if self._current is not None else []) + self._queue:
+            job = self._save_item(item)
+            if job is None:
+                continue
+            crashes = self._crashes.get(self._job_key(job), 0)
+            if crashes:
+                job['crashes'] = crashes
+            if item is self._current and not self._graceful:
+                job['running'] = True
+            jobs.append(job)
+        self._task_store.set_jobs(self.KIND, jobs)
+
+    def _finish_locked(self) -> bool:
+        """The current task ended; True when the worker should take the next one."""
+        if self._crashes and self._current is not None:
+            job = self._save_item(self._current)
+            if job is not None:
+                self._crashes.pop(self._job_key(job), None)
+        self._current = None
+        return bool(self._queue) and not self._paused and not self._closing.is_set()
+
+    def _next_locked(self):
+        self._current = self._queue.pop(0)
+        self._cancelled.clear()  # a cancel of the previous item must not leak
+        return self._current
+
+    def restore(self) -> None:
+        """Start again what a restart interrupted. Call once, after pause flags are applied."""
+        for saved in self._task_store.pop_all(self.KIND) if self._task_store is not None else []:
+            name = str(saved.get('path') or saved.get('name') or '')
+            try:
+                crashes = int(saved.pop('crashes', 0)) + bool(saved.pop('running', False))
+                if crashes >= self.MAX_CRASHES:
+                    _log.error('%s task dropped: the service crashed %d times during it', self.KIND, crashes)
+                    if self._history:
+                        self._history.record(self.KIND, 'failed', name,
+                                             detail=f'Not started again: the service crashed {crashes} times during it')
+                    continue
+                if crashes:
+                    self._crashes[self._job_key(saved)] = crashes
+                self._restore_item(saved)
+            except Exception as exc:  # e.g. the file is gone: the others must still resume
+                log_failure(_log, f'Resuming a saved {self.KIND} task failed', exc, traceback=False)
+
+    def close(self) -> None:
+        """The service is stopping: keep the saved list as it is now for `restore()`."""
+        with self._lock:
+            self._graceful = True
+            self._persist_locked()
+            self._closing.set()
+
+    def _stopping(self) -> bool:
+        """For a failed task: was it only the service stopping? systemd kills child processes too."""
+        return not self._cancelled.is_set() and self._closing.wait(self.STOP_GRACE)

@@ -21,12 +21,13 @@ class CoreContext:
 
 
 def _queue_add(req, data, ctx):
-    if set(data) != {'jobs'}:
-        raise ValueError('Expected only jobs')
+    allow_cloud = data.get('allow_cloud', False)
+    if not {'jobs'} <= set(data) <= {'jobs', 'allow_cloud'} or not isinstance(allow_cloud, bool):
+        raise ValueError('Expected only jobs and allow_cloud')
     jobs = data['jobs']
     if isinstance(jobs, list) and any(isinstance(j, dict) and j.get('subtitle_mode') == 'th' for j in jobs):
         ctx.subtitle_runner.require_llm_translator()  # refuse before hours of downloading
-    added, duplicates = ctx.queue.add_checked(jobs)
+    added, duplicates = ctx.queue.add_checked(jobs, allow_cloud=allow_cloud)
     req._send(201 if added else 200, {'jobs': added, 'duplicates': duplicates})
 
 

@@ -39,7 +39,7 @@ DISK_FLOOR_GB = 10.0
 DISK_RECHECK_SECONDS = 60.0
 
 
-_VIDEO_CODE_RE = re.compile(r'(?<![a-z0-9])([a-z]{2,8}-\d{2,6})(?![a-z0-9])', re.IGNORECASE)
+_VIDEO_CODE_RE = re.compile(r'(?<![a-z0-9])(fc2-ppv-\d{5,8}|[a-z]{2,8}-\d{2,6})(?![a-z0-9])', re.IGNORECASE)
 
 
 def _norm_url(url: str) -> str:
@@ -52,7 +52,7 @@ def _norm_url(url: str) -> str:
         return str(url or '').strip().lower().rstrip('/')
 
 
-def _extract_video_code(text: str) -> str:
+def extract_video_code(text: str) -> str:
     m = _VIDEO_CODE_RE.search(str(text or ''))
     return m.group(1).lower() if m else ''
 
@@ -77,7 +77,7 @@ def _scan_existing_videos(root: Path) -> tuple[dict[str, str], dict[str, str]]:
             if fp.suffix.lower() in VIDEO_EXTENSIONS:
                 rel = fp.relative_to(root_res).as_posix()
                 videos_by_stem[fp.stem] = fp
-                code = _extract_video_code(fp.stem)
+                code = extract_video_code(fp.stem)
                 if code and code not in code_to_rel:
                     code_to_rel[code] = rel
         for fn in filenames:
@@ -334,6 +334,7 @@ class QueueManager:
         self._disk_floor = _parse_disk_floor() if disk_floor_bytes is None else max(0, int(disk_floor_bytes))
         self._free_space = free_space or (lambda: shutil.disk_usage(self.root).free)
         self._on_disk_wait = on_disk_wait
+        self.find_in_cloud = lambda url: ''  # url -> Drive path when it was already exported
         self._on_halt = on_halt  # called once each time the queue stops on a storage failure
         self._halt_alerted = False
         self._disk_wait = None  # {'free_bytes', 'floor_bytes'} while new starts are held
@@ -445,7 +446,7 @@ class QueueManager:
         added, _dups = self.add_checked(batch, skip_duplicates=False)
         return added
 
-    def add_checked(self, batch, *, skip_duplicates: bool = True):
+    def add_checked(self, batch, *, skip_duplicates: bool = True, allow_cloud: bool = False):
         if not isinstance(batch, list) or not 1 <= len(batch) <= 100:
             raise ValueError('Provide 1 to 100 jobs')
         validated = [validate_job(raw) for raw in batch]
@@ -463,6 +464,7 @@ class QueueManager:
                 u = settings['url']
                 nu = _norm_url(u)
                 dup_reason = None
+                in_cloud = ''
                 if skip_duplicates:
                     if nu in seen_batch:
                         dup_reason = f'Duplicate URL in batch: {u}'
@@ -471,11 +473,15 @@ class QueueManager:
                     elif nu in url_to_rel:
                         dup_reason = f'Duplicate file on disk: {url_to_rel[nu]}'
                     else:
-                        code = _extract_video_code(u)
+                        code = extract_video_code(u)
                         if code and code in code_to_rel:
                             dup_reason = f'Duplicate file ({code.upper()}): {code_to_rel[code]}'
+                        elif not allow_cloud:
+                            in_cloud = self.find_in_cloud(u)
+                            if in_cloud:
+                                dup_reason = f'Already on Google Drive: {in_cloud}'
                 if dup_reason is not None:
-                    duplicates.append({'url': u, 'reason': dup_reason})
+                    duplicates.append({'url': u, 'reason': dup_reason, 'cloud': bool(in_cloud)})
                     continue
                 seen_batch.add(nu)
                 to_add.append(settings)

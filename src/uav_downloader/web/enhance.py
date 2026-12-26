@@ -21,7 +21,7 @@ from typing import Any
 
 from .library import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, resolve_safe_path
 from .errors import get_logger, log_failure, public_error
-from .runner_pause import PausableRunner
+from .runner_pause import ExportStep, ResumableRunner
 
 _log = get_logger('web.enhance')
 
@@ -699,20 +699,37 @@ def _copy_matching_subtitles(src_video: Path, dst_video: Path) -> None:
                     pass
 
 
-class EnhanceRunner(PausableRunner):
+class EnhanceRunner(ResumableRunner):
     """Single-worker queued background video enhancer (De-mosaic + AI Upscale + GFPGAN)."""
 
-    def __init__(self, root: Path, *, notifier=None, history=None, heavy_lock: threading.Lock | None = None):
+    KIND = 'enhance'
+    export_runner = None  # needed to restore a saved "then export" step
+
+    def __init__(self, root: Path, *, notifier=None, history=None, heavy_lock: threading.Lock | None = None, task_store=None):
         self.root = Path(root).resolve()
         self._notifier = notifier
         self._history = history
         self._heavy_lock = heavy_lock
+        self._init_resume(task_store)
         self._lock = threading.RLock()
         self._state: dict[str, Any] = {'status': 'idle', 'queued': 0}
         self._queue: list[tuple[Path, str, str, bool, Any]] = []
         self._thread: threading.Thread | None = None
         self._cancelled = threading.Event()
         self._active_proc: Any = None
+
+    def _save_item(self, item: tuple) -> dict[str, Any] | None:
+        _video, rel_norm, preset, preview, opts, on_complete = item
+        if preview:
+            return None  # a 10 s preview is not worth repeating
+        return {'path': rel_norm, 'preset': preset, 'options': opts, 'export': getattr(on_complete, 'spec', None)}
+
+    def _restore_item(self, saved: dict[str, Any]) -> None:
+        opts, step = saved['options'], saved.get('export')
+        self.enqueue(
+            saved['path'], saved['preset'], options={**opts, 'start_time': opts['start_seconds']},
+            on_complete=ExportStep(self.export_runner, **step) if step else None,
+        )
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -724,6 +741,8 @@ class EnhanceRunner(PausableRunner):
         with self._lock:
             self._queue.clear()
             self._cancelled.set()
+            self._current = None  # a cancelled task must not come back after a restart
+            self._persist_locked()
             if self._state.get('status') == 'running':
                 self._state['stage'] = 'cancelling'
             proc = self._active_proc
@@ -804,13 +823,16 @@ class EnhanceRunner(PausableRunner):
         with self._lock:
             if self._state.get('status') == 'running' or self._paused or self._worker_busy_locked():
                 self._queue.append((video, rel_norm, preset, bool(preview), clean_opts, on_complete))
+                self._persist_locked()
                 return self.snapshot()
             self._start_locked((video, rel_norm, preset, bool(preview), clean_opts, on_complete))
+            self._persist_locked()
             return self.snapshot()
 
     def _start_locked(self, item: tuple) -> None:
         video, rel_norm, preset, preview, clean_opts, on_complete = item
         self._cancelled.clear()
+        self._current = item
         self._state = {
             'status': 'running',
             'path': rel_norm,
@@ -854,9 +876,8 @@ class EnhanceRunner(PausableRunner):
                     self._state['stage'] = 'failed'
                     self._state['error'] = f'Internal error ({type(exc).__name__}, ref {ref})'
             with self._lock:
-                if self._queue and not self._paused:
-                    nxt = self._queue.pop(0)
-                    self._cancelled.clear()  # a cancel of the previous item must not leak
+                if self._finish_locked():
+                    nxt = self._next_locked()
                     self._state = {
                         'status': 'running',
                         'path': nxt[1],
@@ -872,6 +893,7 @@ class EnhanceRunner(PausableRunner):
                 else:
                     current = None
                     self._worker_thread = None  # decided to exit, under the lock
+                self._persist_locked()
 
     def _set_stage(self, stage: str, percent: int | None = None, eta: str | None = None) -> None:
         with self._lock:
@@ -1523,13 +1545,15 @@ class EnhanceRunner(PausableRunner):
                 except Exception:
                     pass
         except Exception as exc:
-            cancelled = self._cancelled.is_set()
             # out_path was a fresh name for this run: drop the partial result.
             try:
                 if not finished_ok and out_path.is_file():
                     out_path.unlink()
             except OSError:
                 pass
+            if self._stopping():
+                return
+            cancelled = self._cancelled.is_set()
             with self._lock:
                 self._active_proc = None
                 self._state.update({

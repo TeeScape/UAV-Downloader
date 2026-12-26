@@ -164,17 +164,26 @@ $("add").onclick=async()=>{
     const autoExp=$("auto_export")?$("auto_export").value:"none";
     const delAfter=$("delete_after_export")?$("delete_after_export").checked:false;
     const startAt=scheduleStartAt();
-    const res=await api("/api/queue",{jobs:urls.map(url=>({url,resolution:$("resolution").value,max_workers:Number($("workers").value),speed_limit_mib:Number($("limit").value),organize_by_actress:$("organize_by_actress").checked,subtitle_mode:$("subtitle_mode").value,auto_enhance:autoEnh,auto_mux:autoMux,auto_export:autoExp,delete_after_export:delAfter,start_at:startAt}))});
+    const jobs=urls.map(url=>({url,resolution:$("resolution").value,max_workers:Number($("workers").value),speed_limit_mib:Number($("limit").value),organize_by_actress:$("organize_by_actress").checked,subtitle_mode:$("subtitle_mode").value,auto_enhance:autoEnh,auto_mux:autoMux,auto_export:autoExp,delete_after_export:delAfter,start_at:startAt}));
+    const res=await api("/api/queue",{jobs});
     if(active!==session)return;
     const added=Array.isArray(res.jobs)?res.jobs:[];
-    const dups=Array.isArray(res.duplicates)?res.duplicates:[];
+    let dups=Array.isArray(res.duplicates)?res.duplicates:[];
+    const onDrive=new Set(dups.filter(d=>d.cloud).map(d=>d.url));
+    if(onDrive.size){$("urls").value=dups.map(d=>d.url).join("\n");if(added.length)await refresh();if(active!==session)return;}
+    if(onDrive.size&&confirm(onDrive.size + (onDrive.size===1?" video is":" videos are") + " already on Google Drive:\n\n" + dups.filter(d=>d.cloud).slice(0,5).map(d=>d.reason.replace("Already on Google Drive: ","")).join("\n") + (onDrive.size>5?"\n…":"") + "\n\nDownload again?")){
+      const again=await api("/api/queue",{jobs:[...onDrive].map(url=>({...jobs[0],url})),allow_cloud:true});
+      if(active!==session)return;
+      added.push(...(again.jobs||[]));
+      dups=dups.filter(d=>!d.cloud).concat(again.duplicates||[]);
+    }
     if(added.length) await refresh();
     if(dups.length){
       const dupMsg=dups.map(d=>d.reason||d.url).join(" | ");
       if(added.length){
         notice("Added " + added.length + " video(s) · Skipped " + dups.length + " duplicate(s): " + dupMsg, false);
       }else{
-        notice("Duplicate file — not downloaded: " + dupMsg, false);
+        notice("Already have it — not downloaded: " + dupMsg, false);
       }
       $("urls").value=dups.map(d=>d.url).join("\n");
     }else{

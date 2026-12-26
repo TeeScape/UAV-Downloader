@@ -18,7 +18,7 @@ from typing import Any
 
 from .library import VIDEO_EXTENSIONS, sanitize_segment
 from .errors import get_logger, log_failure, public_error
-from .runner_pause import PausableRunner
+from .runner_pause import ExportStep, ResumableRunner
 
 _log = get_logger('web.pikpak')
 
@@ -131,8 +131,10 @@ def _bytes_on_disk(path: Path) -> int:
     return best
 
 
-class PikPakPullRunner(PausableRunner):
+class PikPakPullRunner(ResumableRunner):
     """Queued background PikPak -> VPS downloader with optional convert/upscale/sub/export."""
+
+    KIND = 'pikpak'
 
     def __init__(
         self,
@@ -144,6 +146,7 @@ class PikPakPullRunner(PausableRunner):
         export_runner=None,
         notifier=None,
         history=None,
+        task_store=None,
     ):
         self.root = Path(root).resolve()
         self._subtitle_runner = subtitle_runner
@@ -152,6 +155,7 @@ class PikPakPullRunner(PausableRunner):
         self._export_runner = export_runner
         self._notifier = notifier
         self._history = history
+        self._init_resume(task_store)
         self._lock = threading.RLock()
         self._state: dict[str, Any] = {'status': 'idle', 'queued': 0}
         self._queue: list[dict[str, Any]] = []
@@ -159,10 +163,21 @@ class PikPakPullRunner(PausableRunner):
         self._cancelled = threading.Event()
         self._active_proc: Any = None
 
+    def _save_item(self, item: dict[str, Any]) -> dict[str, Any]:
+        return dict(item)
+
+    def _restore_item(self, saved: dict[str, Any]) -> None:
+        # No enqueue(): it asks PikPak about the file, which would hold up the start.
+        for key in ('id', 'name', 'folder', 'size', 'subtitle_mode'):
+            saved[key]  # KeyError here, not later in the worker
+        self._submit(saved)
+
     def cancel(self) -> dict[str, Any]:
         with self._lock:
             self._queue.clear()
             self._cancelled.set()
+            self._current = None  # a cancelled task must not come back after a restart
+            self._persist_locked()
             proc = self._active_proc
         if proc is not None:
             try:
@@ -238,15 +253,21 @@ class PikPakPullRunner(PausableRunner):
             item.update(subtitle_mode='none', convert_preset='none', enhance_preset='none',
                         export_dest='gdrive', delete_source=False, delete_after_export=False)
 
+        return self._submit(item)
+
+    def _submit(self, item: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             if self._state.get('status') == 'running' or self._paused or self._worker_busy_locked():
                 self._queue.append(item)
+                self._persist_locked()
                 return self.snapshot()
             self._start_locked(item)
+            self._persist_locked()
             return self.snapshot()
 
     def _start_locked(self, item: dict[str, Any]) -> None:
         self._cancelled.clear()
+        self._current = item
         self._state = {
             'status': 'running',
             'id': item['id'],
@@ -282,9 +303,8 @@ class PikPakPullRunner(PausableRunner):
                     self._state['stage'] = 'failed'
                     self._state['error'] = f'Internal error ({type(exc).__name__}, ref {ref})'
             with self._lock:
-                if self._queue and not self._paused:
-                    nxt = self._queue.pop(0)
-                    self._cancelled.clear()  # a cancel of the previous item must not leak
+                if self._finish_locked():
+                    nxt = self._next_locked()
                     self._state = {
                         'status': 'running',
                         'id': nxt['id'],
@@ -303,6 +323,7 @@ class PikPakPullRunner(PausableRunner):
                 else:
                     current = None
                     self._worker_thread = None  # decided to exit, under the lock
+                self._persist_locked()
 
     def _direct_to_gdrive(self, item: dict[str, Any]) -> None:
         from .converter import _PCT_RE, default_cloud_folder, gdrive_remote, rclone_bin
@@ -350,6 +371,8 @@ class PikPakPullRunner(PausableRunner):
             if self._notifier:
                 self._notifier.notify('completed', 'PikPak → Google Drive done', dest)
         except Exception as exc:
+            if self._stopping():
+                return
             cancelled = self._cancelled.is_set()
             with self._lock:
                 self._active_proc = None
@@ -372,11 +395,17 @@ class PikPakPullRunner(PausableRunner):
         if not dest_dir.is_relative_to(self.root):
             raise ValueError('Destination folder escapes download root')
         dest_dir.mkdir(parents=True, exist_ok=True)
+        partial = str(item.pop('partial', '') or '')
+        if partial and (self.root / partial).resolve().parent == dest_dir:
+            (self.root / partial).unlink(missing_ok=True)  # cut off by a restart: looks whole, is not
         out = dest_dir / item['name']
         if out.exists():
             out = dest_dir / f"{out.stem}_{int(time.time())}{out.suffix}"
 
         size = item['size']
+        with self._lock:
+            item['partial'] = out.relative_to(self.root).as_posix()
+            self._persist_locked()
         err_file = tempfile.TemporaryFile(mode='w+b')
         try:
             proc = subprocess.Popen(
@@ -419,6 +448,9 @@ class PikPakPullRunner(PausableRunner):
             if proc.returncode != 0 or not out.is_file():
                 raise ValueError(f'PikPak download failed: {cli_reason(err)}')
 
+            with self._lock:
+                item.pop('partial', None)  # complete: a restart must not delete it
+                self._persist_locked()
             rel_path = out.relative_to(self.root).as_posix()
             conv_preset = item.get('convert_preset', 'none')
             enh_preset = item.get('enhance_preset', 'none')
@@ -444,20 +476,13 @@ class PikPakPullRunner(PausableRunner):
                 if sub_mode != 'none' and self._subtitle_runner is not None:
                     on_done = None
                     if enh_preset == 'none' and exp_dest != 'none' and self._export_runner is not None:
-                        def on_done(r=rel_path, d=exp_dest, f=exp_folder, da=del_after):
-                            self._export_runner.enqueue(
-                                r, d, remote_folder=f, include_subtitles=True, delete_after_export=da,
-                            )
+                        on_done = ExportStep(self._export_runner, exp_dest, exp_folder, del_after, rel_path)
                     self._subtitle_runner.start(rel_path, sub_mode, on_done=on_done)
                     export_now = on_done is None
                 if enh_preset != 'none' and self._enhance_runner is not None:
                     cb = None
                     if exp_dest != 'none' and self._export_runner is not None:
-                        def _export_cb(enh_rel: str, d=exp_dest, f=exp_folder, da=del_after):
-                            self._export_runner.enqueue(
-                                enh_rel, d, remote_folder=f, include_subtitles=True, delete_after_export=da,
-                            )
-                        cb = _export_cb
+                        cb = ExportStep(self._export_runner, exp_dest, exp_folder, del_after)
                     self._enhance_runner.enqueue(rel_path, enh_preset, preview=False, on_complete=cb)
                 elif export_now and exp_dest != 'none' and self._export_runner is not None:
                     self._export_runner.enqueue(
@@ -476,6 +501,8 @@ class PikPakPullRunner(PausableRunner):
             if self._history:
                 self._history.record('pikpak', 'completed', rel_path, detail='Pulled from PikPak', size=out_sz)
         except Exception as exc:
+            if self._stopping():
+                return
             cancelled = self._cancelled.is_set()
             with self._lock:
                 self._active_proc = None

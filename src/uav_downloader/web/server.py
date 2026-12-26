@@ -33,10 +33,12 @@ from . import metrics as metrics_mod
 from . import notify as notify_mod
 from . import pikpak as pikpak_mod
 from . import task_store as task_store_mod
+from .runner_pause import ExportStep
 from . import queue as queue_mod
 from . import watch as watch_mod
 from . import healthcheck as health_mod
 from . import rapidgator as rapidgator_mod
+from . import cloud_index as cloud_index_mod
 from . import disk_forecast as disk_forecast_mod
 from . import errors as errors_mod
 from . import restarts as restarts_mod
@@ -140,9 +142,10 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
     )
     heavy_lock = threading.Lock()
     enhance_runner = enhance_mod.EnhanceRunner(
-        queue.root, notifier=notifier, history=history_log, heavy_lock=heavy_lock,
+        queue.root, notifier=notifier, history=history_log, heavy_lock=heavy_lock, task_store=task_store,
     )
-    export_runner = converter_mod.CloudExportRunner(queue.root, notifier=notifier, history=history_log)
+    export_runner = converter_mod.CloudExportRunner(
+        queue.root, notifier=notifier, history=history_log, task_store=task_store)
     convert_runner = converter_mod.ConvertRunner(
         queue.root,
         enhance_runner=enhance_runner,
@@ -151,6 +154,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         notifier=notifier,
         history=history_log,
         heavy_lock=heavy_lock,
+        task_store=task_store,
     )
     rg_store = rapidgator_mod.configure(state_dir)
     state_bk = state_backup_mod.StateBackup(
@@ -183,12 +187,17 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         export_runner=export_runner,
         notifier=notifier,
         history=history_log,
+        task_store=task_store,
     )
     task_board = tasks_mod.TaskBoard({
         'subtitle': subtitle_runner, 'convert': convert_runner, 'enhance': enhance_runner,
         'export': export_runner, 'pikpak': pikpak_runner,
     }, state_dir=state_dir)
     export_runner.in_use = lambda rel: task_board.uses(rel, ignore='export')
+    cloud_index = cloud_index_mod.CloudIndex(
+        state_dir, autostart=os.environ.get('UAV_CLOUD_INDEX', '1') != '0')
+    export_runner.on_uploaded = cloud_index.add
+    queue.find_in_cloud = cloud_index.find
     def _on_download_complete(job):
         rel_path = str(job.get('output_path') or '').strip()
         if job.get('subtitle_error'):
@@ -204,9 +213,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
             if auto_enh != 'none':
                 cb = None
                 if auto_exp != 'none':
-                    def _exp_cb(out_rel: str, d=auto_exp, da=del_after):
-                        export_runner.enqueue(out_rel, d, include_subtitles=True, delete_after_export=da)
-                    cb = _exp_cb
+                    cb = ExportStep(export_runner, auto_exp, delete_after=del_after)
                 enhance_runner.enqueue(rel_path, auto_enh, preview=False, on_complete=cb)
             elif auto_mux != 'none':
                 if job.get('subtitle_error'):
@@ -254,17 +261,11 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
             'Check: journalctl -u uav-downloader',
         )
 
-    # Auto-resume any persisted subtitle jobs interrupted by a server restart
-    for saved_sub in task_store.pop_all('subtitle'):
-        try:
-            subtitle_runner.start(
-                str(saved_sub.get('path') or ''),
-                str(saved_sub.get('mode') or 'th'),
-                asr_engine=str(saved_sub.get('asr_engine') or 'auto'),
-                translator=str(saved_sub.get('translator') or 'auto'),
-            )
-        except Exception as exc:
-            errors_mod.log_failure(log, 'Resuming a saved subtitle job failed', exc)
+    # Resume the background tasks a restart interrupted.
+    subtitle_runner.export_runner = enhance_runner.export_runner = export_runner
+    resumable = (export_runner, subtitle_runner, convert_runner, enhance_runner, pikpak_runner)
+    for runner in resumable:
+        runner.restore()
     stream_lock = threading.Lock()
     stream_tickets: dict[str, tuple] = {}
     frame_tickets: dict[str, tuple[bytes, float]] = {}
@@ -806,4 +807,11 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
     if host not in {'0.0.0.0', '::', ''}:
         defaults.add(f'{host.lower()}:{actual_port}')
     server.allowed_hosts = {value.lower() for value in (allowed_hosts or defaults)}
+
+    def on_stopping():
+        """Called on SIGTERM: systemd kills ffmpeg, rclone and the others at the same moment."""
+        for runner in resumable:
+            runner.close()
+
+    server.on_stopping = on_stopping
     return server
