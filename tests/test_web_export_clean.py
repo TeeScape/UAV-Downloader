@@ -79,3 +79,42 @@ def test_batch_clean_is_opt_in_and_confirmed():
     script = (STATIC / 'js' / 'library.js').read_text(encoding='utf-8')
     handler = script.split('$("lib-b-cloud").onclick', 1)[1].split('$("lib-b-del")', 1)[0]
     assert handler.index('confirm(') < handler.index('delete_after_export: clean')
+
+
+def _export_folder(tmp_path, monkeypatch, names, **options):
+    root = tmp_path / 'media'
+    root.mkdir()
+    for name in names:
+        (root / name).write_bytes(b'x')
+    sent = []
+    monkeypatch.setattr(converter, 'gdrive_available', lambda fresh=False: True)
+    monkeypatch.setattr(converter, '_upload_file_to_gdrive', lambda src, folder, **_kw: sent.append(src.name))
+    history = HistoryLog(tmp_path / 'state')
+    runner = converter.CloudExportRunner(root, history=history)
+    runner.enqueue('a.mp4', 'gdrive', **options)
+    deadline = time.monotonic() + 5
+    while not history.count() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return sent, sorted(p.name for p in root.iterdir())
+
+
+OWN = ['a.info.json', 'a.jpg', 'a.th.srt']
+OTHERS = ['a 2.info.json', 'a 2.jpg', 'a 2.mp4']
+
+
+def test_cover_and_info_go_with_the_video(tmp_path, monkeypatch):
+    sent, left = _export_folder(
+        tmp_path, monkeypatch, ['a.mp4', '.a.uav_subtitles.json', *OWN, *OTHERS], delete_after_export=True)
+    assert sent[0] == 'a.mp4' and sorted(sent[1:]) == OWN  # job notes are not uploaded
+    assert left == OTHERS
+
+
+def test_cover_and_info_stay_without_clean(tmp_path, monkeypatch):
+    sent, left = _export_folder(tmp_path, monkeypatch, ['a.mp4', *OWN])
+    assert len(sent) == 4 and left == sorted(['a.mp4', *OWN])
+
+
+def test_shared_cover_and_info_stay_for_the_other_video(tmp_path, monkeypatch):
+    _, left = _export_folder(
+        tmp_path, monkeypatch, ['a.mp4', 'a.mkv', '.a.uav_subtitles.json', *OWN], delete_after_export=True)
+    assert left == sorted(['a.mkv', '.a.uav_subtitles.json', *OWN])

@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from .library import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, resolve_safe_path, sanitize_segment
+from .library import IMAGE_EXTENSIONS, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, resolve_safe_path, sanitize_segment
 from .errors import get_logger, log_failure, public_error
 from .runner_pause import PausableRunner
 
@@ -508,14 +508,18 @@ def _is_own_subtitle(name: str, stem: str) -> bool:
 
 
 def _collect_export_files(video_path: Path, include_subtitles: bool) -> list[Path]:
+    """The video first, then its own subtitles, cover and ``.info.json``."""
     files = [video_path]
     if include_subtitles and video_path.parent.is_dir():
         stem = video_path.stem
         for entry in sorted(video_path.parent.iterdir()):
             if (
                 entry.is_file()
-                and entry.suffix.lower() in SUBTITLE_EXTENSIONS
-                and _is_own_subtitle(entry.name, stem)
+                and (
+                    (entry.suffix.lower() in SUBTITLE_EXTENSIONS and _is_own_subtitle(entry.name, stem))
+                    or (entry.suffix.lower() in IMAGE_EXTENSIONS and entry.stem == stem)
+                    or entry.name == stem + '.info.json'
+                )
             ):
                 files.append(entry)
     return files
@@ -818,13 +822,21 @@ class CloudExportRunner(PausableRunner):
             if item.get('delete_after_export') and not kept:
                 video_path = files[0]
                 # Another video with the same stem (x.mkv beside x.mp4) still
-                # uses these subtitles: only remove the exported video then.
+                # uses these files: only remove the exported video then.
                 shared = any(
                     e != video_path and e.stem == video_path.stem and e.is_file()
                     and e.suffix.lower() in VIDEO_EXTENSIONS
                     for e in video_path.parent.iterdir()
                 ) if video_path.parent.is_dir() else False
-                for fpath in (files[:1] if shared else files):
+                # Subtitle job notes are of no use on the cloud or without the video.
+                notes = [
+                    video_path.with_name(name) for name in (
+                        f'.{video_path.stem}.uav_subtitles.json',
+                        f'{video_path.stem}.uav_subtitles.json',
+                        f'.{video_path.stem}.jable_subtitles.json',
+                    )
+                ] if item['include_subtitles'] else []
+                for fpath in (files[:1] if shared else files + notes):
                     try:
                         if fpath.is_file():
                             fpath.unlink()
