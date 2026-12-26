@@ -33,7 +33,7 @@ from . import metrics as metrics_mod
 from . import notify as notify_mod
 from . import pikpak as pikpak_mod
 from . import task_store as task_store_mod
-from .runner_pause import ExportStep
+from .runner_pause import ExportStep, MuxStep
 from . import queue as queue_mod
 from . import watch as watch_mod
 from . import healthcheck as health_mod
@@ -209,16 +209,22 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         auto_mux = str(job.get('auto_mux') or 'none').strip()
         auto_exp = str(job.get('auto_export') or 'none').strip()
         del_after = bool(job.get('delete_after_export', False))
+        mux_preset = {'none': '', 'softsub': 'mux_softsub'}.get(auto_mux, 'burn_hardsub')
+        # Never mux a leftover .ja.srt in place of the track that failed.
+        mux_blocked = bool(mux_preset and job.get('subtitle_error'))
         try:
             if auto_enh != 'none':
                 cb = None
-                if auto_exp != 'none':
+                if mux_blocked:
+                    pass
+                elif mux_preset:  # after the enhance: it must not work on burned-in text
+                    cb = MuxStep(convert_runner, mux_preset, auto_exp, del_after)
+                elif auto_exp != 'none':
                     cb = ExportStep(export_runner, auto_exp, delete_after=del_after)
                 enhance_runner.enqueue(rel_path, auto_enh, preview=False, on_complete=cb)
-            elif auto_mux != 'none':
-                if job.get('subtitle_error'):
-                    return  # never mux a leftover .ja.srt in place of the track that failed
-                mux_preset = 'mux_softsub' if auto_mux == 'softsub' else 'burn_hardsub'
+            elif mux_preset:
+                if mux_blocked:
+                    return
                 convert_runner.enqueue(
                     rel_path, mux_preset,
                     export_dest=auto_exp,
@@ -232,6 +238,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                 )
         except Exception as exc:  # a broken follow-up must not fail the download itself
             errors_mod.log_failure(log, f'Auto follow-up for {rel_path} failed', exc)
+            notifier.notify('failed', 'Downloaded, but the next step did not start',
+                            f'{rel_path}: {errors_mod.public_error(exc, type(exc).__name__)}')
 
     if getattr(queue, '_on_job_complete', None) is None:
         queue._on_job_complete = _on_download_complete
@@ -263,6 +271,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
 
     # Resume the background tasks a restart interrupted.
     subtitle_runner.export_runner = enhance_runner.export_runner = export_runner
+    enhance_runner.convert_runner = convert_runner
     resumable = (export_runner, subtitle_runner, convert_runner, enhance_runner, pikpak_runner)
     for runner in resumable:
         runner.restore()

@@ -665,11 +665,12 @@ class CloudExportRunner(ResumableRunner):
 
     def _save_item(self, item: dict[str, Any]) -> dict[str, Any]:
         return {'path': item['rel_path'], **{key: item[key] for key in (
-            'dest', 'remote_folder', 'include_subtitles', 'delete_after_export')}}
+            'dest', 'remote_folder', 'include_subtitles', 'delete_after_export', 'also_delete')}}
 
     def _restore_item(self, saved: dict[str, Any]) -> None:
         self.enqueue(saved['path'], saved['dest'], remote_folder=saved['remote_folder'],
-                     include_subtitles=saved['include_subtitles'], delete_after_export=saved['delete_after_export'])
+                     include_subtitles=saved['include_subtitles'], delete_after_export=saved['delete_after_export'],
+                     also_delete=saved.get('also_delete', ''))
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -701,6 +702,7 @@ class CloudExportRunner(ResumableRunner):
         remote_folder: str = '',
         include_subtitles: bool = True,
         delete_after_export: bool = False,
+        also_delete: str = '',  # the video this one was made from: deleted with it
     ) -> dict[str, Any]:
         from . import pikpak as pikpak_mod
         dest = str(dest or '').strip().lower()
@@ -722,6 +724,7 @@ class CloudExportRunner(ResumableRunner):
             'remote_folder': str(remote_folder or '').strip(),
             'include_subtitles': bool(include_subtitles),
             'delete_after_export': bool(delete_after_export),
+            'also_delete': str(also_delete or ''),
         }
         with self._lock:
             if self._state.get('status') == 'running' or self._paused or self._worker_busy_locked():
@@ -787,6 +790,21 @@ class CloudExportRunner(ResumableRunner):
             self._state['stage'] = stage
             if percent is not None:
                 self._state['percent'] = max(0, min(100, int(percent)))
+
+    def _delete_intermediate(self, rel_path: str) -> None:
+        """Delete the video the exported one was made from, with its subtitles, unless something needs it."""
+        with self._lock:
+            queued = any(i['rel_path'] == rel_path for i in self._queue)
+        if queued or self.in_use(rel_path):
+            return
+        try:
+            video = resolve_safe_path(self.root, rel_path, must_exist=True)
+            shared = any(e != video and e.stem == video.stem and e.suffix.lower() in VIDEO_EXTENSIONS
+                         for e in video.parent.iterdir())
+            for fpath in [video] if shared else _collect_export_files(video, True):
+                fpath.unlink(missing_ok=True)
+        except (OSError, ValueError) as exc:
+            log_failure(_log, 'Deleting the intermediate file after an export failed', exc, traceback=False)
 
     def _run_one(self, item: dict[str, Any]) -> None:
         target: Path = item['target']
@@ -865,6 +883,8 @@ class CloudExportRunner(ResumableRunner):
                             cleaned = True
                     except OSError:
                         pass
+                if item['also_delete']:
+                    self._delete_intermediate(item['also_delete'])
             with self._lock:
                 self._state.update({
                     'status': 'completed',
@@ -933,7 +953,7 @@ class ConvertRunner(ResumableRunner):
         self._active_proc: Any = None
 
     _SAVED = ('preset', 'delete_source', 'then_enhance', 'then_subtitle', 'export_dest', 'export_folder',
-              'delete_after_export', 'font_size', 'start_time', 'end_time')
+              'delete_after_export', 'delete_source_after_export', 'font_size', 'start_time', 'end_time')
 
     def _save_item(self, item: dict[str, Any]) -> dict[str, Any]:
         sub = item['sub_path']
@@ -941,7 +961,7 @@ class ConvertRunner(ResumableRunner):
                 **{key: item[key] for key in self._SAVED}}
 
     def _restore_item(self, saved: dict[str, Any]) -> None:
-        self.enqueue(saved['path'], sub_path=saved['sub_path'], **{key: saved[key] for key in self._SAVED})
+        self.enqueue(saved['path'], sub_path=saved['sub_path'], **{key: saved[key] for key in self._SAVED if key in saved})
 
     def restore(self) -> None:
         # Nothing converts yet, so temp files beside the interrupted video are leftovers.
@@ -989,6 +1009,7 @@ class ConvertRunner(ResumableRunner):
         export_dest: str = 'none',
         export_folder: str = '',
         delete_after_export: bool = False,
+        delete_source_after_export: bool = False,  # only for a plain convert -> export
         sub_path: str = '',
         font_size: int = 22,
         start_time: Any = None,
@@ -1037,6 +1058,7 @@ class ConvertRunner(ResumableRunner):
             'export_dest': export_dest,
             'export_folder': str(export_folder or '').strip(),
             'delete_after_export': bool(delete_after_export),
+            'delete_source_after_export': bool(delete_source_after_export),
             'sub_path': resolved_sub,
             'font_size': max(14, min(44, int(font_size or 22))),
             'start_time': trim_start,
@@ -1255,6 +1277,7 @@ class ConvertRunner(ResumableRunner):
                     self._export_runner.enqueue(
                         rel_out, export_dest, remote_folder=export_folder,
                         include_subtitles=True, delete_after_export=del_after,
+                        **({'also_delete': item['rel_path']} if item['delete_source_after_export'] else {}),
                     )
                 except Exception:
                     pass

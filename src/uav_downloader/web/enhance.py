@@ -21,7 +21,7 @@ from typing import Any
 
 from .library import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, resolve_safe_path
 from .errors import get_logger, log_failure, public_error
-from .runner_pause import ExportStep, ResumableRunner
+from .runner_pause import ExportStep, MuxStep, ResumableRunner
 
 _log = get_logger('web.enhance')
 
@@ -703,7 +703,7 @@ class EnhanceRunner(ResumableRunner):
     """Single-worker queued background video enhancer (De-mosaic + AI Upscale + GFPGAN)."""
 
     KIND = 'enhance'
-    export_runner = None  # needed to restore a saved "then export" step
+    export_runner = convert_runner = None  # needed to restore a saved "then export" / "then mux" step
 
     def __init__(self, root: Path, *, notifier=None, history=None, heavy_lock: threading.Lock | None = None, task_store=None):
         self.root = Path(root).resolve()
@@ -726,9 +726,11 @@ class EnhanceRunner(ResumableRunner):
 
     def _restore_item(self, saved: dict[str, Any]) -> None:
         opts, step = saved['options'], saved.get('export')
+        if step:
+            step = MuxStep(self.convert_runner, **step) if 'mux' in step else ExportStep(self.export_runner, **step)
         self.enqueue(
             saved['path'], saved['preset'], options={**opts, 'start_time': opts['start_seconds']},
-            on_complete=ExportStep(self.export_runner, **step) if step else None,
+            on_complete=step or None,
         )
 
     def snapshot(self) -> dict[str, Any]:
@@ -1542,8 +1544,11 @@ class EnhanceRunner(ResumableRunner):
             if callable(on_complete):
                 try:
                     on_complete(rel_out)
-                except Exception:
-                    pass
+                except Exception as exc:  # the enhanced file is fine: say why it went no further
+                    log_failure(_log, f'Next step after AI Enhance ({preset}) failed', exc, traceback=False)
+                    if self._notifier:
+                        self._notifier.notify('failed', f'AI Enhance ({preset}) done, but the next step failed',
+                                              f'{rel_out}: {public_error(exc, type(exc).__name__)}')
         except Exception as exc:
             # out_path was a fresh name for this run: drop the partial result.
             try:
