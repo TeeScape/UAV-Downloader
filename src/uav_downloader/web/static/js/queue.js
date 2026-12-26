@@ -152,6 +152,45 @@ function scheduleStartAt() {
   return Math.floor(Date.now() / 1000) + Number(w) * 3600;
 }
 if ($("start_when")) $("start_when").onchange = () => { if ($("start_time")) $("start_time").hidden = $("start_when").value !== "at"; };
+// The form keeps its settings between visits: a forgotten "Auto cloud export" leaves films on the server.
+const FORM_KEY = "uav_download_form", FORM_IDS = ["resolution", "subtitle_mode", "organize_by_actress", "workers", "limit", "auto_enhance", "auto_mux", "auto_export", "delete_after_export"];
+function loadForm() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(FORM_KEY) || "null"); } catch (_) {}
+  if (!saved || typeof saved !== "object") return;
+  for (const id of FORM_IDS) {
+    const el = $(id), v = saved[id];
+    if (!el || v === undefined) continue;
+    if (el.type === "checkbox") { el.checked = v === true; continue; }
+    const before = el.value;
+    el.value = String(v);
+    if (el.value === "" || !el.checkValidity()) el.value = before; // an option that no longer exists
+  }
+}
+function saveForm() {
+  const out = {};
+  for (const id of FORM_IDS) {
+    const el = $(id);
+    if (el && el.type === "checkbox") out[id] = el.checked;
+    else if (el && el.value !== "" && el.checkValidity()) out[id] = el.value;
+  }
+  try { localStorage.setItem(FORM_KEY, JSON.stringify(out)); } catch (_) {}
+}
+// These settings sit in a closed panel, so say what each new download will also do.
+function showPipeline() {
+  const box = $("pipeline-note");
+  if (!box) return;
+  const chosen = id => { const el = $(id); return el && el.value && el.value !== "none" ? el.options[el.selectedIndex].textContent : ""; };
+  const chips = [chosen("auto_enhance"), chosen("auto_mux")].filter(Boolean), dest = chosen("auto_export"), limit = $("limit") ? Number($("limit").value) : 0;
+  if (dest) chips.push("Export: " + dest);
+  if (dest && $("delete_after_export") && $("delete_after_export").checked) chips.push("Delete local copy after export");
+  if (limit > 0) chips.push("Limit: " + limit + " MiB/s");
+  box.hidden = !chips.length;
+  box.replaceChildren(node("span", "Each download:"), ...chips.map(text => node("span", text, "pipe-chip")));
+}
+loadForm();
+showPipeline();
+for (const id of FORM_IDS) if ($(id)) $(id).onchange = () => { saveForm(); showPipeline(); };
 $("add").onclick=async()=>{
   const urls=$("urls").value.split(/\r?\n/).map(value=>value.trim().replace(/^http:\/\/((?:www\.)?supjav\.com\/)/i,"https://$1")).filter(Boolean);
   if(!urls.length||urls.length>100){notice("Enter 1 to 100 URLs");return;}
