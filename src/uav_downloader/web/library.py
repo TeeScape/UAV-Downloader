@@ -43,6 +43,32 @@ def sanitize_segment(value: str) -> str:
     return cleaned
 
 
+MAX_NAME_BYTES = 255  # ext4; Thai takes 3 bytes per character
+_NAME_ROOM = 30       # for a "_<time>" and the longest companion file, ".uav-subtitles.json"
+_NAME_TAGS_RE = re.compile(r'(?:\.[a-z0-9-]{1,20}){1,3}$')
+
+
+def fit_stem(stem: str, extra: int) -> str:
+    """``stem``, shortened if needed so ``extra`` more bytes still make a legal file name.
+
+    The end of the title goes; the code at the start and tags like ``.demosaic-hq`` stay.
+    """
+    room = MAX_NAME_BYTES - extra
+    if len(stem.encode('utf-8', 'surrogateescape')) <= room:
+        return stem
+    found = _NAME_TAGS_RE.search(stem)
+    tags = found.group() if found else ''
+    head = stem[:len(stem) - len(tags)].encode('utf-8', 'surrogateescape')[:room - len(tags)]
+    return head.decode('utf-8', 'ignore').rstrip(' .') + tags
+
+
+def output_path(video: Path, tag: str, ext: str) -> Path:
+    """A free name beside ``video`` for a file made from it: ``<stem><tag><ext>``."""
+    stem = fit_stem(video.stem, len(tag) + _NAME_ROOM) + tag
+    out = video.parent / f'{stem}{ext}'
+    return video.parent / f'{stem}_{int(time.time())}{ext}' if out.exists() else out
+
+
 def resolve_safe_path(root: Path, rel_path: str, *, must_exist: bool = True) -> Path:
     """Resolve a relative path strictly inside ``root`` without symlink escape."""
     if not isinstance(rel_path, str):

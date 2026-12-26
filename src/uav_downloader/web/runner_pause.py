@@ -123,6 +123,13 @@ class ResumableRunner(PausableRunner):
             jobs.append(job)
         self._task_store.set_jobs(self.KIND, jobs)
 
+    def _report_crash(self, label: str, rel_path: str, preset: str, error: str) -> None:
+        """An unexpected error ended this task: say so before the next one replaces its status."""
+        if self._notifier:
+            self._notifier.notify('failed', f'{label} ({preset}) failed', f'{rel_path}: {error}')
+        if self._history:
+            self._history.record(self.KIND, 'failed', rel_path, detail=error)
+
     def _finish_locked(self) -> bool:
         """The current task ended; True when the worker should take the next one."""
         if self._crashes and self._current is not None:

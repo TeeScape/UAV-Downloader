@@ -17,7 +17,9 @@ import threading
 import time
 from typing import Any, Callable
 
-from .library import IMAGE_EXTENSIONS, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, resolve_safe_path, sanitize_segment
+from .library import (
+    IMAGE_EXTENSIONS, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, fit_stem, output_path, resolve_safe_path, sanitize_segment,
+)
 from .errors import get_logger, log_failure, public_error
 from .runner_pause import ExportStep, ResumableRunner
 
@@ -1105,6 +1107,7 @@ class ConvertRunner(ResumableRunner):
                     self._state['status'] = 'failed'
                     self._state['stage'] = 'failed'
                     self._state['error'] = f'Internal error ({type(exc).__name__}, ref {ref})'
+                self._report_crash('Convert', current['rel_path'], current['preset'], self._state['error'])
             with self._lock:
                 if self._finish_locked():
                     nxt = self._next_locked()
@@ -1137,16 +1140,11 @@ class ConvertRunner(ResumableRunner):
         else:
             suffix_tag = '.converted'
         if preset in {'mux_softsub', 'burn_hardsub', 'trim_lossless'}:
-            out_path = video.parent / f'{video.stem}{suffix_tag}{ext}'
-            if out_path.exists():
-                out_path = video.parent / f'{video.stem}{suffix_tag}_{int(time.time())}{ext}'
+            out_path = output_path(video, suffix_tag, ext)
         else:
-            target_name = video.stem + ext
-            out_path = video.parent / target_name
+            out_path = video.parent / (fit_stem(video.stem, len(ext)) + ext)
             if out_path == video or out_path.exists():
-                out_path = video.parent / f'{video.stem}.converted{ext}'
-                if out_path.exists():
-                    out_path = video.parent / f'{video.stem}.converted_{int(time.time())}{ext}'
+                out_path = output_path(video, suffix_tag, ext)
 
         fd, tmp_name = tempfile.mkstemp(prefix='.conv_', suffix=ext, dir=str(video.parent))
         os.close(fd)

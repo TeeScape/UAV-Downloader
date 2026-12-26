@@ -19,7 +19,7 @@ import threading
 import time
 from typing import Any
 
-from .library import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, resolve_safe_path
+from .library import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, fit_stem, output_path, resolve_safe_path
 from .errors import get_logger, log_failure, public_error
 from .runner_pause import ExportStep, MuxStep, ResumableRunner
 
@@ -877,6 +877,7 @@ class EnhanceRunner(ResumableRunner):
                     self._state['status'] = 'failed'
                     self._state['stage'] = 'failed'
                     self._state['error'] = f'Internal error ({type(exc).__name__}, ref {ref})'
+                self._report_crash('AI Enhance', rel_norm, preset, self._state['error'])
             with self._lock:
                 if self._finish_locked():
                     nxt = self._next_locked()
@@ -1168,7 +1169,8 @@ class EnhanceRunner(ResumableRunner):
             'size': video.stat().st_size,
         }, sort_keys=True)
         sig = hashlib.sha256(sig_src.encode('utf-8')).hexdigest()[:10]
-        ckpt_dir = video.parent / f'.{video.stem}.dm_ckpt_{sig}'
+        ckpt_tag = f'.dm_ckpt_{sig}'
+        ckpt_dir = video.parent / f'.{fit_stem(video.stem, len(ckpt_tag) + 1)}{ckpt_tag}'
         ckpt_dir.mkdir(parents=True, exist_ok=True)
         (ckpt_dir / 'plan.json').write_text(json.dumps(plan, indent=2), encoding='utf-8')
 
@@ -1335,9 +1337,7 @@ class EnhanceRunner(ResumableRunner):
         else:
             clip_tag = ''
         sbs_tag = '.compare' if compare_sbs else ''
-        out_path = video.parent / f"{video.stem}{spec['suffix']}{clip_tag}{sbs_tag}.mp4"
-        if out_path.exists():
-            out_path = video.parent / f"{video.stem}{spec['suffix']}{clip_tag}{sbs_tag}_{int(time.time())}.mp4"
+        out_path = output_path(video, f"{spec['suffix']}{clip_tag}{sbs_tag}", '.mp4')
 
         tmp_dir = Path(tempfile.mkdtemp(prefix='.enhance_', dir=str(video.parent)))
         lada_tmp = tmp_dir / 'lada_tmp'
