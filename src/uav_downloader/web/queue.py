@@ -16,6 +16,7 @@ import uuid
 from uav_downloader import sites
 from uav_downloader.core.storage import StorageWriteError
 from uav_downloader.core.video_identity import MISSAV_VIDEO_HOSTS
+from .download_errors import download_reason
 from .errors import get_logger, log_failure, public_error
 from .library import VIDEO_EXTENSIONS
 
@@ -275,10 +276,13 @@ def run_download(job, root, cancel, progress):
         site = sites.CreateSite(job['url'], str(root), silence=True,
                                 max_workers=job['max_workers'], resolution=job['resolution'],
                                 organize_by_actress=job.get('organize_by_actress', False))
-        if site is not None and isinstance(getattr(site, '_last_error', None), StorageWriteError):
-            raise site._last_error
+        # Adapters catch their own error while resolving the page and keep it here; without it
+        # every blocked, removed or timed-out video looked the same.
+        cause = getattr(site, '_last_error', None)
+        if isinstance(cause, StorageWriteError):
+            raise cause
         if site is None or not site.is_url_vaildate():
-            raise ValueError('Video resolution failed')
+            raise cause if isinstance(cause, Exception) else ValueError('Video resolution failed')
         if hasattr(site, 'actresses') and site.actresses():
             job['actresses'] = list(site.actresses())
         # Defense in depth if a future adapter weakens its URL/identifier validator.
@@ -321,7 +325,7 @@ def run_download(job, root, cancel, progress):
 
 class QueueManager:
     def __init__(self, root, state_dir, runner=None, autostart=True, retry_delays=None, on_job_complete=None,
-                 disk_floor_bytes=None, free_space=None, on_disk_wait=None, on_halt=None):
+                 disk_floor_bytes=None, free_space=None, on_disk_wait=None, on_halt=None, on_give_up=None):
         self.root = Path(root).resolve()
         self.state_dir = Path(state_dir).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -336,6 +340,7 @@ class QueueManager:
         self._on_disk_wait = on_disk_wait
         self.find_in_cloud = lambda url: ''  # url -> Drive path when it was already exported
         self._on_halt = on_halt  # called once each time the queue stops on a storage failure
+        self._on_give_up = on_give_up  # (job, reason) once no auto-retry is left
         self._halt_alerted = False
         self._disk_wait = None  # {'free_bytes', 'floor_bytes'} while new starts are held
         self._jobs = []
@@ -718,8 +723,8 @@ class QueueManager:
                 # Do not expose provider URLs, query credentials or arbitrary response bodies;
                 # the full (secret-masked) reason goes to the server log under this ref.
                 ref = log_failure(_log, f"Download {job.get('id', '?')} failed", exc, traceback=False)
-                status, detail = 'failed', ('Download failed (' + type(exc).__name__[:60]
-                                            + f'); retry after checking source/access (ref {ref})')
+                status, detail = 'failed', f'{download_reason(exc)} (ref {ref})'
+            gave_up = None
             with self._condition:
                 self._active = None
                 if not storage_failed and self._cancel.is_set():
@@ -740,6 +745,9 @@ class QueueManager:
                     else:
                         job['next_retry_at'] = 0
                         job['logs'] = (job['logs'] + ['Auto-retry limit reached; click Retry manually'])[-30:]
+                        gave_up = (copy.deepcopy(job), detail)
+                elif final_status == 'failed' and not storage_failed:  # auto-retry is off
+                    gave_up = (copy.deepcopy(job), detail)
                 elif final_status in {'completed', 'cancelled'}:
                     job['next_retry_at'] = 0
                     if final_status == 'completed':
@@ -772,6 +780,11 @@ class QueueManager:
                         job_snap['subtitle_error'] = subtitle_error
                         # Keep the local video, or the subtitles could never be made from it.
                         job_snap['delete_after_export'] = False
+            if gave_up is not None and self._on_give_up is not None:
+                try:
+                    self._on_give_up(*gave_up)
+                except Exception:  # an alert must never stop the queue
+                    pass
             if job_snap is not None and cb is not None:
                 try:
                     cb(job_snap)

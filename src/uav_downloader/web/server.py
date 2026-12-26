@@ -259,6 +259,14 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                 'Check the disk, then press Resume in the Queue tab.',
             )
         queue._on_halt = _on_halt
+    if hasattr(queue, '_on_give_up') and queue._on_give_up is None:
+        def _on_give_up(job, reason):
+            tries = int(job.get('retry_count') or 0)
+            notifier.notify(
+                'failed', 'Download failed' + (f" after {tries} auto-retr{'y' if tries == 1 else 'ies'}" if tries else ''),
+                f"{job.get('url', '')}: {reason}",
+            )
+        queue._on_give_up = _on_give_up
     starts, restart_loop = restarts_mod.record_start(state_dir)
     if restart_loop:
         log.error('Service restarted %d times in %d minutes', starts,
