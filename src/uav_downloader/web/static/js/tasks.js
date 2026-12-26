@@ -1,5 +1,9 @@
 "use strict";
 let tasksTimer = null;
+function taskIcon(kind) {
+  const names = {subtitle: "file", enhance: "sparkles", convert: "film", export: "cloud", pikpak: "cloud"};
+  const tile = node("span", undefined, "task-icon"); tile.append(icon(names[kind] || "box")); return tile;
+}
 function taskBtn(label, title, fn, cls) {
   const b = node("button", label, cls); b.type = "button"; if (title) b.title = title;
   b.onclick = async () => { b.disabled = true; try { await fn(); } catch (e) { notice(e.message); } finally { b.disabled = false; } };
@@ -15,6 +19,7 @@ function renderTasks(d) {
     if (!lane.running && !lane.queued.length && !lane.paused) { idleLanes.push(lane); continue; }
     const box = node("article", undefined, "task-lane");
     const head = node("div", undefined, "task-lane-head");
+    head.append(taskIcon(lane.kind));
     const title = node("strong", lane.label + (lane.queued.length ? " · " + lane.queued.length + " queued" : ""));
     if (lane.paused) title.append(node("span", "Paused", "task-paused"));
     head.append(title);

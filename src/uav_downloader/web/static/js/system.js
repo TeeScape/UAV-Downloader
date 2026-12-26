@@ -65,6 +65,7 @@ async function refreshSystem() {
     setGaugeBar($("g-ram-fill"), s.mem_pct);
     $("g-disk-val").textContent = fmtBytes(s.disk_free || 0) + " free" + (s.disk_warning ? " (low)" : "");
     $("g-disk-val").className = "g-disk" + (s.disk_warning ? " warn" : "");
+    if ($("g-disk-fill")) { setGaugeBar($("g-disk-fill"), s.disk_used_pct); $("g-disk-fill").className = "g-fill" + (s.disk_warning ? " hot" : ""); }
     $("g-disk-val").title = (s.disk_warning ? ("Low disk space (" + Number(s.disk_used_pct || 0).toFixed(1) + "% used)") : "Free disk space") + diskForecastText(s);
     $("sys-gauge").hidden = false;
     const gj = $("global-jobs");

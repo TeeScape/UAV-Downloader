@@ -130,3 +130,29 @@ def test_every_icon_the_js_asks_for_is_defined():
     used = set(re.findall(r'\bicon(?:Btn)?\("(\w+)"', JS)) | set(re.findall(r'\bicon: "(\w+)"', JS))
     used |= set(re.findall(r'"(folder|film|file|image|box)"', JS))
     assert defined and used <= defined, f'icons used but not defined: {sorted(used - defined)}'
+
+
+def test_css_uses_only_defined_design_tokens():
+    # tokens.css is a generated subset: a new token in app.css needs scripts/build_ui_tokens.py.
+    used = set(re.findall(r'var\((--[\w-]+)', CSS))
+    defined = set(re.findall(r'(--[\w-]+)\s*:', CSS))
+    assert used and not used - defined
+
+
+def test_css_references_only_fonts_that_are_served():
+    fonts = set(re.findall(r"url\('([^']+)'\)", CSS))
+    assert fonts == set(ui.FONT_FILES)
+    assert all(data[:4] == b'wOF2' for data in ui.FONT_FILES.values())
+
+
+def test_every_view_has_a_heading_and_a_nav_button():
+    tabs = re.findall(r'<button id="tab-([\w-]+)"', HTML)
+    assert len(tabs) == 7
+    assert len(re.findall(r'<div class="page-head">\s*<h1>', HTML)) == len(tabs)
+
+
+def test_studio_panel_lives_beside_the_list_and_can_be_closed():
+    # One Studio at a time, outside #lib-list, so a library refresh cannot wipe what is typed in it.
+    before, after = HTML.split('id="lib-studio"')
+    assert before.rindex('id="lib-list"') < before.rindex('</div>') and 'hidden' in after[:120]
+    assert 'function closeStudio' in JS and '"Escape"' in JS

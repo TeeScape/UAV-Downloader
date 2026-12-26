@@ -1,14 +1,15 @@
 "use strict";
 function switchTab(tab) {
   activeTab = tab;
-  $("tab-downloads").classList.toggle("active", tab === "downloads");
-  $("tab-library").classList.toggle("active", tab === "library");
-  if ($("tab-files")) $("tab-files").classList.toggle("active", tab === "files");
-  $("tab-pikpak").classList.toggle("active", tab === "pikpak");
-  if ($("tab-history")) $("tab-history").classList.toggle("active", tab === "history");
-  if ($("tab-tasks") && $("tab-tasks").classList) $("tab-tasks").classList.toggle("active", tab === "tasks");
+  for (const name of ["downloads", "library", "tasks", "pikpak", "files", "history", "admin"]) {
+    const btn = $("tab-" + name), on = tab === name;
+    if (!btn || !btn.classList) continue;
+    btn.classList.toggle("active", on);
+    if (on) { btn.setAttribute("aria-current", "page"); if (btn.scrollIntoView) btn.scrollIntoView({block: "nearest", inline: "nearest"}); }
+    else btn.removeAttribute("aria-current");
+  }
+  if (typeof scrollTo === "function") scrollTo(0, 0);
   if ($("tasks-view")) $("tasks-view").hidden = tab !== "tasks";
-  if ($("tab-admin")) $("tab-admin").classList.toggle("active", tab === "admin");
   $("workspace").hidden = tab !== "downloads";
   $("library-view").hidden = tab !== "library";
   if ($("files-view")) $("files-view").hidden = tab !== "files";

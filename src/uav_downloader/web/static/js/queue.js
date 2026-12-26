@@ -1,4 +1,33 @@
 "use strict";
+// Names of the steps a download goes through, taken from the Add form's own menus.
+function optionText(id, value) {
+  const el = $(id), opt = Array.from((el && el.options) || []).find(o => o.value === value);
+  return opt ? opt.textContent : value;
+}
+function jobSteps(job) {
+  const picked = key => job[key] && job[key] !== "none" ? job[key] : "";
+  const steps = [["Download", 0]];
+  if (picked("subtitle_mode")) steps.push([optionText("subtitle_mode", job.subtitle_mode) + " subtitles", 1]);
+  if (picked("auto_enhance")) steps.push([optionText("auto_enhance", job.auto_enhance), 2]);
+  if (picked("auto_mux")) steps.push([optionText("auto_mux", job.auto_mux), 2]);
+  if (picked("auto_export")) steps.push([optionText("auto_export", job.auto_export), 2]);
+  return steps;
+}
+// The queue only knows its own two steps; enhance, mux and upload report on the Tasks page.
+function jobStepRow(job, subFailed) {
+  const steps = jobSteps(job);
+  if (steps.length < 2) return null;
+  const now = job.status === "running" ? (job.unit === "subtitle" ? 1 : 0) : -1;
+  const row = node("div", undefined, "steps");
+  for (const [text, stage] of steps) {
+    const done = stage < 2 && (job.status === "completed" || (now === 1 && stage === 0));
+    const state = stage === now ? " now" : done ? (stage === 1 && subFailed ? " bad" : " done") : "";
+    const chip = node("span", text, "step" + state);
+    if (stage === 2) chip.title = "Follow this step on the Tasks page";
+    row.append(chip);
+  }
+  return row;
+}
 function render(data) {
   const view=JSON.stringify(data);
   if(view===lastView)return;
@@ -24,7 +53,7 @@ function render(data) {
     const stopped=["failed","interrupted","cancelled"].includes(job.status);
     if(stopped&&!job.total)progress.hidden=true;
     card.append(progress);
-    const count=job.total ? Math.floor(job.done)+" / "+Math.floor(job.total)+" "+job.unit : (job.status==="failed"||job.status==="interrupted" ? "No progress" : scheduled ? "Starts " + fmtTime(job.start_at) : job.status==="completed" ? "Done" : job.status==="queued" ? "Queued" : "Waiting for source/progress");
+    const count=job.total&&job.unit==="subtitle" ? (job.status==="completed" ? "Done" : "Subtitles "+Math.floor(job.done/job.total*100)+"%") : job.total ? Math.floor(job.done)+" / "+Math.floor(job.total)+" "+job.unit : (job.status==="failed"||job.status==="interrupted" ? "No progress" : scheduled ? "Starts " + fmtTime(job.start_at) : job.status==="completed" ? "Done" : job.status==="queued" ? "Queued" : "Waiting for source/progress");
     const retryNote = (job.status === "failed" && job.next_retry_at > 0) ? (" · Auto-retry #" + (job.retry_count || 1) + "/" + (job.max_retries || 5) + " at " + fmtTime(job.next_retry_at)) : "";
     const speed=job.status==="running" ? " · "+(job.speed_bps/1048576).toFixed(2)+" MiB/s" : "";
     card.append(node("p",count+speed+" · "+job.resolution+retryNote,"meta"));
@@ -35,6 +64,8 @@ function render(data) {
     const logs=Array.isArray(job.logs) ? job.logs.map(String) : [];
     const subWarn=job.status==="completed" ? logs.slice(logs.lastIndexOf("running")+1).find(l=>l.startsWith("Subtitles failed:")) : "";
     if(subWarn)card.append(node("p",subWarn,"job-error"));
+    const stepRow=jobStepRow(job,!!subWarn);
+    if(stepRow)card.append(stepRow);
     const actions=node("div",undefined,"actions");
     if(scheduled) {const nowBtn=node("button","Start now");nowBtn.dataset.control="start-now";nowBtn.onclick=()=>action("/api/start-now",{id:job.id});actions.append(nowBtn);}
     if(["pending","running"].includes(job.status)) {const button=node("button","Cancel");button.dataset.control="cancel";button.onclick=()=>action("/api/cancel",{id:job.id});actions.append(button);}
@@ -151,7 +182,7 @@ function scheduleStartAt() {
   }
   return Math.floor(Date.now() / 1000) + Number(w) * 3600;
 }
-if ($("start_when")) $("start_when").onchange = () => { if ($("start_time")) $("start_time").hidden = $("start_when").value !== "at"; };
+if ($("start_when")) $("start_when").onchange = () => { if ($("start_time_wrap")) $("start_time_wrap").hidden = $("start_when").value !== "at"; };
 // The form keeps its settings between visits: a forgotten "Auto cloud export" leaves films on the server.
 const FORM_KEY = "uav_download_form", FORM_IDS = ["resolution", "subtitle_mode", "organize_by_actress", "workers", "limit", "auto_enhance", "auto_mux", "auto_export", "delete_after_export"];
 function loadForm() {
@@ -176,17 +207,18 @@ function saveForm() {
   }
   try { localStorage.setItem(FORM_KEY, JSON.stringify(out)); } catch (_) {}
 }
-// These settings sit in a closed panel, so say what each new download will also do.
+// Show every step each new download will go through.
 function showPipeline() {
   const box = $("pipeline-note");
   if (!box) return;
   const chosen = id => { const el = $(id); return el && el.value && el.value !== "none" ? el.options[el.selectedIndex].textContent : ""; };
-  const chips = [chosen("auto_enhance"), chosen("auto_mux")].filter(Boolean), dest = chosen("auto_export"), limit = $("limit") ? Number($("limit").value) : 0;
+  const sub = chosen("subtitle_mode");
+  const chips = [sub && sub + " subtitles", chosen("auto_enhance"), chosen("auto_mux")].filter(Boolean), dest = chosen("auto_export"), limit = $("limit") ? Number($("limit").value) : 0;
   if (dest) chips.push("Export: " + dest);
   if (dest && $("delete_after_export") && $("delete_after_export").checked) chips.push("Delete local copy after export");
   if (limit > 0) chips.push("Limit: " + limit + " MiB/s");
   box.hidden = !chips.length;
-  box.replaceChildren(node("span", "Each download:"), ...chips.map(text => node("span", text, "pipe-chip")));
+  box.replaceChildren(node("span", "Download", "step"), ...chips.map(text => node("span", text, "step")));
 }
 loadForm();
 showPipeline();
@@ -195,6 +227,8 @@ $("add").onclick=async()=>{
   const urls=$("urls").value.split(/\r?\n/).map(value=>value.trim().replace(/^http:\/\/((?:www\.)?supjav\.com\/)/i,"https://$1")).filter(Boolean);
   if(!urls.length||urls.length>100){notice("Enter 1 to 100 URLs");return;}
   if(busy)return;
+  const isSet=id=>$(id)&&$(id).value&&$(id).value!=="none";
+  if(isSet("auto_mux")&&!isSet("subtitle_mode")&&!confirm("Subtitles is set to None, so there is nothing to put in the video. That step will fail"+(isSet("auto_export")?" and the video will not be sent to the cloud":"")+".\n\nAdd anyway?"))return;
   const active=session;
   busy=true;
   try{

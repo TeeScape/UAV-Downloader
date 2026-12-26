@@ -59,12 +59,35 @@ function libTile(v) {
   const acts = node("div", undefined, "lib-tile-actions");
   const play = node("button", "Play"); play.type = "button"; play.onclick = () => openVideoPlayer(v.path);
   const more = node("button", "Studio"); more.type = "button"; more.title = "Open in list view with the Action Studio";
-  more.onclick = () => { $("lib-search").value = v.code || v.stem || v.name; openStudios.add(v.path); setLibView("list"); };
+  more.onclick = () => { $("lib-search").value = v.code || v.stem || v.name; openStudios.clear(); openStudios.add(v.path); setLibView("list"); };
   acts.append(play, more);
   body.append(acts);
   tile.append(media, body);
   return tile;
 }
+// The Action Studio sits beside the list (full screen on phones), one video at a time.
+function showStudioPanel(video, content) {
+  const panel = $("lib-studio"); if (!panel) return;
+  panel.hidden = !video;
+  if ($("lib-cols")) $("lib-cols").className = "lib-cols" + (video ? " with-studio" : "");
+  if (!video) { panel.replaceChildren(); return; }
+  const head = node("div", undefined, "section-head"), title = node("div", undefined, "studio-title");
+  title.append(node("h2", "Studio"), node("p", video.name, "meta"));
+  const close = node("button", undefined, "quiet icon-only"); close.type = "button";
+  close.setAttribute("aria-label", "Close Studio"); close.append(icon("x"));
+  close.onclick = closeStudio;
+  head.append(title, close);
+  panel.replaceChildren(head, content);
+}
+function closeStudio() {
+  const path = Array.from(openStudios)[0];
+  openStudios.clear(); renderLibrary(); showStudioPanel(null);
+  const card = Array.from(document.querySelectorAll(".lib-card")).find(c => c.dataset.videoPath === path);
+  const btn = card && card.querySelector(".studio-btn"); if (btn) btn.focus();
+}
+if (document.addEventListener) document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && activeTab === "library" && openStudios.size && !event.defaultPrevented && $("lib-studio") && $("lib-studio").contains(event.target) && !/^(INPUT|SELECT|TEXTAREA)$/.test(event.target.tagName)) closeStudio();
+});
 function renderLibrary() {
   if (!libData) return;
   const subCaps = libData.subtitle_capabilities || {};
@@ -156,22 +179,29 @@ function renderLibrary() {
   const validPaths = new Set((libData.videos || []).map(v => v.path));
   for (const p of Array.from(libSelected)) { if (!validPaths.has(p)) libSelected.delete(p); }
   const list = $("lib-list"), frag = document.createDocumentFragment();
+  if (wmDragging) { updateLibBatchBar(); return; }
+  for (const p of Array.from(openStudios)) if (!validPaths.has(p)) openStudios.delete(p);
   // A progress poll must not rebuild an open Studio: that resets its
-  // presets, typed segments/trim times and open sections.
-  if (wmDragging || (libPollRender && openStudios.size)) { updateLibBatchBar(); return; }
+  // presets, typed segments/trim times and open sections. The list still updates.
+  const keepStudio = libPollRender && openStudios.size > 0;
+  let studioVideo = null, studioBody = null;
   if (!filtered.length) {
     frag.append(node("p", libData.total_videos ? "No videos match your filter." : "No downloaded videos on the server yet.", "hint"));
+    list.className = "lib-list";
     list.replaceChildren(frag);
+    if (!keepStudio) showStudioPanel(null);
+    updateLibBatchBar();
     return;
   }
   if (libView === "grid") {
     list.className = "lib-grid";
+    showStudioPanel(null);
     for (const v of ordered) frag.append(libTile(v));
     list.replaceChildren(frag);
     updateLibBatchBar();
     return;
   }
-  list.className = "";
+  list.className = "lib-list";
   for (const v of ordered) {
     const isOpen = openStudios.has(v.path);
     const isCopy = !!(v.variant_of && shown.has(v.variant_of));
@@ -186,22 +216,19 @@ function renderLibrary() {
     chk.onchange = () => { if (chk.checked) libSelected.add(v.path); else libSelected.delete(v.path); updateLibBatchBar(); };
     const titleWrap = node("p", v.name, "lib-title");
     const ext = (v.name.split(".").pop() || "").toLowerCase();
-    if (ext) titleWrap.append(node("span", ext, "ext-badge" + (ext === "mp4" ? " mp4" : "")));
-    if (v.variant_of) titleWrap.append(node("span", "Copy", "lib-badge"));
+    titleWrap.title = v.name;
+    const pills = node("div", undefined, "sub-pills");
+    for (const a of v.actresses || []) pills.append(node("span", a, "actress-tag"));
+    if (ext) pills.append(node("span", ext, "ext-badge" + (ext === "mp4" ? " mp4" : "")));
+    if (v.variant_of) pills.append(node("span", "Copy", "lib-badge"));
     for (const bg of (v.badges || [])) {
-      titleWrap.append(node("span", bg, "lib-badge"));
+      pills.append(node("span", bg, "lib-badge"));
     }
-    for (const t of (v.tags || [])) titleWrap.append(libTagChip(t));
-    titleRow.append(chk, titleWrap);
+    for (const t of (v.tags || [])) pills.append(libTagChip(t));
+    titleRow.append(titleWrap);
     infoCol.append(titleRow);
     const meta = fmtBytes(v.size) + " · " + (v.folder ? v.folder : "Root") + " · " + fmtTime(v.mtime);
     infoCol.append(node("p", meta, "meta"));
-    if (v.actresses && v.actresses.length) {
-      const tags = node("div");
-      for (const a of v.actresses) tags.append(node("span", a, "actress-tag"));
-      infoCol.append(tags);
-    }
-    const pills = node("div", undefined, "sub-pills");
     if (v.subtitles && v.subtitles.length) {
       for (const s of v.subtitles) {
         const pill = node("button", s.lang.toUpperCase() + " (" + fmtBytes(s.size) + ")", "sub-pill");
@@ -211,7 +238,7 @@ function renderLibrary() {
         pills.append(pill);
       }
     } else {
-      pills.append(node("span", "No subtitles yet", "meta"));
+      pills.append(node("span", "No subtitles", "lib-badge none"));
     }
     infoCol.append(pills);
 
@@ -387,7 +414,7 @@ function renderLibrary() {
     ]) {
       const opt = node("option", txt); opt.value = val; expSel.append(opt);
     }
-    const expBtn = node("button", xtask.status === "running" ? "Queue Upload" : "Upload");
+    const expBtn = node("button", xtask.status === "running" ? "Queue Upload" : "Upload", "primary");
     expBtn.type = "button";
     expBtn.title = "Uploads video + matching .srt subtitles";
     const expCleanLbl = node("label", undefined, "toggle toggle-inline");
@@ -405,12 +432,12 @@ function renderLibrary() {
     const playBtn = iconBtn("play", "Play");
     playBtn.type = "button";
     playBtn.onclick = () => openVideoPlayer(v.path);
-    const studioBtn = iconBtn("sparkles", "Studio", "studio-btn" + (isOpen ? " open" : " primary"));
-    if (isOpen) studioBtn.append(icon("chevron"));
+    const studioBtn = iconBtn("sparkles", "Studio", "studio-btn" + (isOpen ? " open" : ""));
+    studioBtn.setAttribute("aria-expanded", String(isOpen));
     studioBtn.type = "button";
     studioBtn.onclick = () => {
       if (openStudios.has(v.path)) openStudios.delete(v.path);
-      else openStudios.add(v.path);
+      else { openStudios.clear(); openStudios.add(v.path); }
       renderLibrary();
     };
     rowActions.append(playBtn, studioBtn);
@@ -460,14 +487,21 @@ function renderLibrary() {
     menu.onclick = event => { if (event.target.closest("button")) more.open = false; };
     more.append(moreSummary, menu);
     rowActions.append(more);
-    topRow.append(infoCol, rowActions);
+    const thumb = node("div", undefined, "lib-thumb");
+    if (v.cover_url) {
+      const img = document.createElement("img");
+      img.loading = "lazy"; img.decoding = "async"; img.alt = ""; img.src = v.cover_url;
+      img.onerror = () => img.replaceWith(icon("film"));
+      thumb.append(img);
+    } else thumb.append(icon("film"));
+    topRow.append(chk, thumb, infoCol, rowActions);
     for (const b of [genBtn, moveBtn, delBtn, enhBtn, prevBtn, convBtn, expBtn]) guardBusy(b);
     card.append(topRow);
 
-    if (isOpen) {
+    if (isOpen && !keepStudio) {
       const activeTool = studioTabs.get(v.path) || "sub";
       const studio = node("div", undefined, "studio-panel");
-      const tabBar = node("div", undefined, "studio-tabs");
+      const tabBar = node("div", undefined, "studio-tabs"); tabBar.setAttribute("role", "tablist"); tabBar.setAttribute("aria-label", "Studio tools");
       const paneSub = node("div", undefined, "studio-pane");
       const paneEnh = node("div", undefined, "studio-pane");
       const paneConv = node("div", undefined, "studio-pane");
@@ -475,11 +509,11 @@ function renderLibrary() {
       const paneWm = node("div", undefined, "studio-pane");
       const panes = { sub: paneSub, enhance: paneEnh, convert: paneConv, cloud: paneCloud, watermark: paneWm };
       const tabDefs = [
-        ["sub", "1. AI Subtitles"],
-        ["enhance", "2. De-mosaic & Upscale"],
-        ["convert", "3. Convert MP4"],
-        ["cloud", "4. Cloud Backup"],
-        ["watermark", "5. Remove Watermark"],
+        ["sub", "Subtitles"],
+        ["enhance", "Enhance"],
+        ["convert", "Convert"],
+        ["cloud", "Cloud"],
+        ["watermark", "Watermark"],
       ];
       let triggerWmLoad = () => {};
       const tabButtons = {};
@@ -487,6 +521,8 @@ function renderLibrary() {
         studioTabs.set(v.path, key);
         for (const [k] of tabDefs) {
           tabButtons[k].className = "studio-tab" + (k === key ? " active" : "");
+          tabButtons[k].setAttribute("aria-selected", String(k === key));
+          tabButtons[k].tabIndex = k === key ? 0 : -1;
           panes[k].hidden = k !== key;
         }
         if (key === "watermark") triggerWmLoad(false);
@@ -494,7 +530,16 @@ function renderLibrary() {
       for (const [k, label] of tabDefs) {
         const tb = node("button", label, "studio-tab" + (k === activeTool ? " active" : ""));
         tb.type = "button";
+        tb.setAttribute("role", "tab"); tb.setAttribute("aria-selected", String(k === activeTool)); tb.tabIndex = k === activeTool ? 0 : -1;
+        panes[k].setAttribute("role", "tabpanel"); panes[k].setAttribute("aria-label", label);
         tb.onclick = () => setStudioTab(k);
+        tb.onkeydown = ev => {
+          const at = tabDefs.findIndex(d => d[0] === k), n = tabDefs.length;
+          const to = {ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: n - 1}[ev.key];
+          if (to === undefined) return;
+          ev.preventDefault();
+          const next = tabDefs[(to + n) % n][0]; setStudioTab(next); tabButtons[next].focus();
+        };
         tabButtons[k] = tb;
         tabBar.append(tb);
         panes[k].hidden = k !== activeTool;
@@ -581,9 +626,9 @@ function renderLibrary() {
       // Tab 2: De-mosaic & Upscale (Simple 2-field + Collapsible Pro Options)
       const enhGrid = node("div", undefined, "studio-grid-2");
       const enhLbl1 = node("label");
-      enhLbl1.append(node("span", "1. Preset / Quality"), enhSel);
+      enhLbl1.append(node("span", "Preset"), enhSel);
       const enhLbl2 = node("label");
-      enhLbl2.append(node("span", "2. Segments (optional — leave blank for full video)"), dmSeg);
+      enhLbl2.append(node("span", "Segments (blank for the whole video)"), dmSeg);
       enhGrid.append(enhLbl1, enhLbl2);
       const enhAdv = node("details", undefined, "studio-adv");
       enhAdv.append(node("summary", "Advanced Options (Start/Duration, Grain, Checkpoint, Deinterlace, 30fps, Split)"));
@@ -922,14 +967,15 @@ function renderLibrary() {
       wmFoot.append(wmLeft, wmRight);
       renderWmChips();
       paneWm.append(wmSeek, wmStatus, wmStage, wmChips, wmFoot);
-      if (activeTool === "watermark") triggerWmLoad(false);
 
       studio.append(paneSub, paneEnh, paneConv, paneCloud, paneWm);
-      card.append(studio);
+      studioVideo = v; studioBody = studio;
+      if (activeTool === "watermark") triggerWmLoad(false);
     }
     frag.append(card);
   }
   list.replaceChildren(frag);
+  if (!keepStudio) showStudioPanel(studioVideo, studioBody);
   updateLibBatchBar();
 }
 async function refreshLibrary(fromPoll) {

@@ -100,6 +100,14 @@ switch(input.scenario){
   case 'changed-action':
     first.querySelector('button').focus();context.render({jobs:[makeJob('one','cancelled'),jobs[1]],halted:false});
     assert.equal(document.activeElement,cards()[0].querySelector('summary'),'Removed cancel button needs a stable focus fallback');break;
+  case 'subtitle-step': {
+    const show=extra=>{context.render({jobs:[{...makeJob('one','running'),subtitle_mode:'th',done:40,total:100,...extra}],halted:false});
+      const card=cards()[0];return [card.querySelectorAll('.step').map(c=>c.className),card.querySelector('.meta').textContent];};
+    const [steps,text]=show({unit:input.unit});
+    assert.deepEqual(steps,['step done','step now'],'The subtitle step is not shown as the current one');
+    assert.ok(text.startsWith('Subtitles 40%'),text);
+    assert.deepEqual(show({unit:'segments'})[0],['step now','step']);
+    assert.ok(show({unit:input.unit,status:'completed',done:100})[1].startsWith('Done'));break;}
   default: throw new Error('Unknown scenario');
 }
 assert.equal(JSON.stringify(snapshot),untouched,'Rendering mutated queue response state');

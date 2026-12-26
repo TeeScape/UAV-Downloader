@@ -53,7 +53,7 @@ from . import routes_core
 from . import routes_get
 from . import routes_files
 from . import routes_library
-from .ui import HTML, CSS, JS_FILES, FAVICON_SVG
+from .ui import HTML, CSS, FONT_FILES, JS_FILES, FAVICON_SVG
 
 MAX_BODY = 256 * 1024
 MAX_SUBTITLE_BODY = MAX_SUBTITLE_BYTES + 4096
@@ -535,6 +535,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                       '/favicon.ico': (FAVICON_SVG, 'image/svg+xml; charset=utf-8')}
             if self.path in static:
                 self._send(200, *static[self.path])
+            elif self.path in FONT_FILES:
+                self._send(200, FONT_FILES[self.path], 'font/woff2', {'Cache-Control': 'public, max-age=604800'})
             elif self.path in routes_get.GET_ROUTES:
                 if self._auth():
                     self._send(200, routes_get.GET_ROUTES[self.path](get_ctx))

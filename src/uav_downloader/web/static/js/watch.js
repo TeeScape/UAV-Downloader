@@ -95,6 +95,12 @@ function addFormFilters() {
     min_minutes: intOrZero($("watch-min") ? $("watch-min").value : 0), max_minutes: intOrZero($("watch-max") ? $("watch-max").value : 0)};
   return f.include.length || f.exclude.length || f.min_minutes || f.max_minutes ? f : null;
 }
+if ($("watch-toggle")) $("watch-toggle").onclick = () => {
+  const box = $("watch-new"); if (!box) return;
+  box.hidden = !box.hidden;
+  $("watch-toggle").setAttribute("aria-expanded", String(!box.hidden));
+  if (!box.hidden) $("watch-url").focus();
+};
 if ($("watch-add")) $("watch-add").onclick = async () => {
   const url = ($("watch-url").value || "").trim();
   if (!url) { notice("Paste a listing URL to watch"); return; }

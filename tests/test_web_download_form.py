@@ -39,7 +39,22 @@ const first = read();
 els.get('auto_export').value = 'gdrive'; els.get('auto_export').onchange();
 els.get('delete_after_export').checked = true; els.get('delete_after_export').onchange();
 els.get('workers').value = '99'; els.get('workers').onchange();
-console.log(JSON.stringify({first, after: read(), stored: store.get('uav_download_form') || null}));
+// Press Add with each choice; "asked" is the question, "sent" whether the job went to the server.
+const add = async (sub, mux, exp, answer) => {
+  let asked = null, sent = false;
+  ctx.confirm = text => { asked = text; return answer; };
+  ctx.fetch = () => { sent = true; return Promise.reject(new Error('offline')); };
+  els.get('workers').value = '4'; document.getElementById('urls').value = 'https://jable.tv/videos/abc-123/';
+  els.get('subtitle_mode').value = sub; els.get('auto_mux').value = mux; els.get('auto_export').value = exp;
+  await els.get('add').onclick();
+  return {asked, sent};
+};
+const report = {first, after: read(), stored: store.get('uav_download_form') || null};
+(async () => {
+  report.add = {refused: await add('none', 'softsub', 'gdrive', false), accepted: await add('none', 'softsub', 'none', true),
+    with_subtitles: await add('th', 'softsub', 'gdrive', false), no_mux: await add('none', 'none', 'gdrive', false)};
+  console.log(JSON.stringify(report));
+})();
 """
 
 
@@ -83,3 +98,11 @@ def test_unusable_saved_settings_fall_back_to_the_defaults(saved):
 
 def test_blocked_browser_storage_does_not_break_the_form():
     assert _run(broken=True)['after']['chips'][0] == 'Export: label gdrive'
+
+
+def test_a_mux_without_subtitles_asks_before_adding():
+    add = _run()['add']
+    assert add['refused']['sent'] is False and 'will not be sent to the cloud' in add['refused']['asked']
+    assert add['accepted']['sent'] is True and 'cloud' not in add['accepted']['asked']
+    for case in ('with_subtitles', 'no_mux'):
+        assert add[case] == {'asked': None, 'sent': True}

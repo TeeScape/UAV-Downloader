@@ -345,6 +345,11 @@ def test_ui_is_static_safe_and_no_secret_persistence(web):
         assert status == 200 and js_headers['Content-Type'].startswith('text/javascript')
         js += body_js
     assert request(base, '/app.js')[0] == 404
+    for path, data in ui.FONT_FILES.items():  # fonts are public like the CSS that names them
+        status, font_headers, body_font = request(base, path)
+        assert status == 200 and font_headers['Content-Type'] == 'font/woff2' and body_font == data
+        assert 'max-age' in font_headers['Cache-Control']
+    assert request(base, '/fonts/SourceSans3-OFL.txt')[0] == 404
     for forbidden in (b'innerHTML', b'eval('):
         assert forbidden not in js
     assert b'AUTH_TTL_MS = 365 * 24 * 60 * 60 * 1000' in js

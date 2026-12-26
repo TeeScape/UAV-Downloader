@@ -502,7 +502,10 @@ def test_watermark_removal_boxes_argv_frame_and_api(tmp_path, monkeypatch):
     class FakeFfmpegPopen:
         def __init__(self, cmd, **_kw):
             seen_cmds.append(cmd)
-            Path(cmd[-1]).write_bytes(b"clean-mp4")
+            # Popen is patched process-wide: a Lada command from an earlier test's worker ends in
+            # an options string, not an output path, and must not become a file in the repo root.
+            if str(cmd[-1]).endswith(".mp4"):
+                Path(cmd[-1]).write_bytes(b"clean-mp4")
             self.stdout = io.StringIO("out_time_us=60000000\nprogress=end\n")
             self.stderr = io.StringIO("")
             self.returncode = 0

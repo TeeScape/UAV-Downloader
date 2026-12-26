@@ -600,7 +600,7 @@ class QueueManager:
                    for value in values):
                 job.update(done=min(done, 10**16), total=min(total, 10**16),
                            speed_bps=min(speed, 10**12),
-                           unit=unit if unit in {'bytes', 'segments', 'preparing', 'postprocess'} else 'segments')
+                           unit=unit if unit in {'bytes', 'segments', 'preparing', 'postprocess', 'subtitle'} else 'segments')
 
     def _saved_file(self, job):
         """Return (path under the root, bytes) of a finished job, or (URL, 0)."""
