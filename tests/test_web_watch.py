@@ -1,7 +1,10 @@
+import json
+import re
 import time
 
 import pytest
 
+from uav_downloader.web import ui
 from uav_downloader.web.queue import QueueManager
 from uav_downloader.web.watch import WatchManager, validate_listing_url
 
@@ -136,3 +139,76 @@ def test_update_settings_and_persist(env):
         w.update('nope', {'label': 'x'})
     w2 = WatchManager(tmp / 'st', q, fetcher=lambda s, u: [], autostart=False)
     assert w2.list()['watches'][0]['filters']['include'] == ['saryu']
+
+
+# ---- cloud export ----
+def test_export_settings_reach_the_queued_job_and_survive_a_restart(env):
+    q, w, pages, tmp = env
+    row = w.add({'url': LIST, 'auto_export': 'gdrive', 'delete_after_export': True})['watches'][0]
+    assert row['auto_export'] == 'gdrive' and row['delete_after_export'] is True
+    w.check(row['id'])
+    w2 = WatchManager(tmp / 'st', q, fetcher=lambda s, u: [_v(9)], autostart=False)
+    assert w2.check(row['id']) == 1
+    job = q._jobs[0]
+    assert job['auto_export'] == 'gdrive' and job['delete_after_export'] is True
+
+
+def test_a_watch_saved_before_the_export_option_does_not_export(env):
+    q, w, _, tmp = env
+    w.add({'url': LIST})
+    for bad in ({}, {'auto_export': 'dropbox', 'delete_after_export': True}, {'auto_export': [], 'delete_after_export': 'yes'}):
+        data = json.loads(w.path.read_text())
+        for key in ('auto_export', 'delete_after_export'):
+            data['watches'][0].pop(key, None)
+        data['watches'][0].update(bad)
+        w.path.write_text(json.dumps(data))
+        row = WatchManager(tmp / 'st', q, autostart=False).list()['watches'][0]
+        assert row['auto_export'] == 'none' and row['delete_after_export'] is False
+
+
+def test_export_can_be_edited_and_delete_needs_an_export(env):
+    _, w, _, _ = env
+    wid = w.add({'url': LIST, 'delete_after_export': True})['watches'][0]['id']
+    assert w.list()['watches'][0]['delete_after_export'] is False
+    row = w.update(wid, {'auto_export': 'both', 'delete_after_export': True})['watches'][0]
+    assert row['auto_export'] == 'both' and row['delete_after_export'] is True
+    row = w.update(wid, {'auto_export': 'none'})['watches'][0]
+    assert row['auto_export'] == 'none' and row['delete_after_export'] is False
+    for bad in ({'auto_export': 'dropbox'}, {'auto_export': []}, {'delete_after_export': 1}):
+        with pytest.raises(ValueError):
+            w.update(wid, bad)
+
+
+# ---- new videos are never lost ----
+@pytest.mark.parametrize('error', [ValueError('Queue is closed or full'), OSError('disk')])
+def test_videos_the_queue_refused_are_tried_again(env, monkeypatch, error):
+    q, w, pages, _ = env
+    wid = w.add({'url': LIST})['watches'][0]['id']
+    w.check(wid)
+    pages['items'] = [_v(3), _v(1), _v(2)]
+
+    def refuse(jobs):
+        raise error
+    with monkeypatch.context() as m:
+        m.setattr(q, 'add_checked', refuse)
+        assert w.check(wid) == 0
+    assert w.list()['watches'][0]['last_status'].startswith('Queue refused, will retry')
+    assert w.check(wid) == 1
+    assert [j['url'] for j in q.snapshot()['jobs']] == [_v(3)['url']]
+
+
+def test_videos_over_the_limit_are_queued_by_the_next_check(env):
+    q, w, pages, _ = env
+    wid = w.add({'url': LIST})['watches'][0]['id']
+    w.check(wid)
+    pages['items'] = [_v(n) for n in range(10, 35)]
+    assert w.check(wid) == 20
+    assert w.check(wid) == 5
+    assert w.check(wid) == 0
+    assert len(q.snapshot()['jobs']) == 25
+
+
+def test_the_add_form_and_the_editor_offer_the_same_exports():
+    page = re.search(r'id="watch-export".*?</select>', ui.HTML, re.S).group(0)
+    script = re.search(r'const WATCH_EXPORTS = (\[\[.*?\]\]);', ui.JS).group(1)
+    assert re.findall(r'<option value="([^"]+)">([^<]+)<', page) == [tuple(p) for p in json.loads(script)]

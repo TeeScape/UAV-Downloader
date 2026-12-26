@@ -18,7 +18,7 @@ from urllib.parse import urljoin, urlsplit
 
 from uav_downloader.core.video_identity import MISSAV_VIDEO_HOSTS
 
-from .queue import QUALITIES, validate_job
+from .queue import _AUTO_EXPORT_DESTS as EXPORT_DESTS, QUALITIES, validate_job
 
 INTERVALS_H = (6, 12, 24)
 MAX_WATCHES = 50
@@ -183,6 +183,7 @@ class WatchManager:
                     'enabled': bool(w.get('enabled', True)),
                     'resolution': w['resolution'] if w.get('resolution') in QUALITIES else 'highest',
                     'subtitle_mode': w['subtitle_mode'] if w.get('subtitle_mode') in SUB_MODES else 'none',
+                    **self._load_export(w),
                     'filters': self._load_filters(w.get('filters')),
                     'total_filtered': int(w.get('total_filtered') or 0),
                     'last_check': float(w.get('last_check') or 0),
@@ -193,6 +194,13 @@ class WatchManager:
                 })
             except (KeyError, TypeError, ValueError):
                 continue
+
+    @staticmethod
+    def _load_export(raw: dict) -> dict:
+        dest = raw.get('auto_export')
+        dest = dest if isinstance(dest, str) and dest in EXPORT_DESTS else 'none'
+        return {'auto_export': dest,
+                'delete_after_export': dest != 'none' and raw.get('delete_after_export') is True}
 
     @staticmethod
     def _load_filters(raw: Any) -> dict:
@@ -224,7 +232,8 @@ class WatchManager:
             return {'watches': rows, 'intervals': list(INTERVALS_H)}
 
     def add(self, data: dict) -> dict:
-        allowed = {'url', 'label', 'interval_h', 'resolution', 'subtitle_mode', 'filters'}
+        allowed = {'url', 'label', 'interval_h', 'resolution', 'subtitle_mode', 'filters',
+                   'auto_export', 'delete_after_export'}
         if not isinstance(data, dict) or set(data) - allowed:
             raise ValueError('Unknown watch settings')
         url, site = validate_listing_url(data.get('url'))
@@ -240,7 +249,7 @@ class WatchManager:
             w = {'id': str(uuid.uuid4()), 'url': url, 'site': site,
                  'label': label.strip() or urlsplit(url).path.strip('/').split('/')[-1][:80] or site,
                  'interval_h': interval, 'enabled': True, 'resolution': resolution,
-                 'subtitle_mode': subtitle_mode, 'filters': filters, 'last_check': 0.0,
+                 'subtitle_mode': subtitle_mode, **self._load_export(opts), 'filters': filters, 'last_check': 0.0,
                  'last_status': 'Waiting for first check',
                  'total_queued': 0, 'total_filtered': 0, 'baseline_done': False, 'seen': []}
             self._watches.append(w)
@@ -264,6 +273,14 @@ class WatchManager:
             if data['subtitle_mode'] not in SUB_MODES:
                 raise ValueError('Invalid quality or subtitle mode')
             out['subtitle_mode'] = data['subtitle_mode']
+        if 'auto_export' in data:
+            if not isinstance(data['auto_export'], str) or data['auto_export'] not in EXPORT_DESTS:
+                raise ValueError('Invalid export destination')
+            out['auto_export'] = data['auto_export']
+        if 'delete_after_export' in data:
+            if type(data['delete_after_export']) is not bool:
+                raise ValueError('delete_after_export must be true or false')
+            out['delete_after_export'] = data['delete_after_export']
         if 'label' in data:
             if not isinstance(data['label'], str) or len(data['label']) > 80:
                 raise ValueError('Label must be at most 80 characters')
@@ -273,8 +290,9 @@ class WatchManager:
         return out
 
     def update(self, identity: Any, data: Any) -> dict:
-        """Edit label / interval / quality / subtitles / filters of an existing watch."""
-        allowed = {'label', 'interval_h', 'resolution', 'subtitle_mode', 'filters'}
+        """Edit label / interval / quality / subtitles / export / filters of an existing watch."""
+        allowed = {'label', 'interval_h', 'resolution', 'subtitle_mode', 'filters',
+                   'auto_export', 'delete_after_export'}
         if not isinstance(data, dict) or not data or set(data) - allowed:
             raise ValueError('Unknown watch settings')
         opts = self._validate_settings(data)
@@ -285,6 +303,7 @@ class WatchManager:
             if 'label' in opts:
                 opts['label'] = opts['label'].strip()
             w.update(opts)
+            w.update(self._load_export(w))  # nothing to delete after when there is no export
             self._save_locked()
         return self.list()
 
@@ -375,9 +394,12 @@ class WatchManager:
                 filtered = len(fresh) - len(passing)
                 live['total_filtered'] += filtered
                 to_queue = passing[:MAX_NEW_PER_CHECK]
+                later = set(passing[MAX_NEW_PER_CHECK:])  # over the limit: left for the next check
+                fresh = [u for u in fresh if u not in later]
             live['seen'] = (live['seen'] + fresh)[-MAX_SEEN:]
             settings = {'resolution': live['resolution'], 'subtitle_mode': live['subtitle_mode'],
-                        'organize_by_actress': True}
+                        'organize_by_actress': True, 'auto_export': live['auto_export'],
+                        'delete_after_export': live['delete_after_export']}
             label, watch_url = live['label'], live['url']
             self._save_locked()
 
@@ -394,9 +416,16 @@ class WatchManager:
                 try:
                     added, dups = self._queue.add_checked(jobs)
                     queued = len(added)
-                except ValueError as exc:
+                except (ValueError, OSError) as exc:
                     with self._lock:
-                        self._find(identity)['last_status'] = 'Queue refused: ' + str(exc)[:120]
+                        try:
+                            live = self._find(identity)
+                        except ValueError:
+                            return 0  # removed meanwhile
+                        # Forget them again, or a full queue would lose these videos for good.
+                        refused = {j['url'] for j in jobs}
+                        live['seen'] = [u for u in live['seen'] if u not in refused]
+                        live['last_status'] = 'Queue refused, will retry: ' + str(exc)[:120]
                         self._save_locked()
                     return 0
             with self._lock:

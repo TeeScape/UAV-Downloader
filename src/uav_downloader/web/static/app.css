@@ -327,6 +327,7 @@ label:has(>input[type=checkbox]){min-height:44px;display:flex;align-items:center
 .watch-chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
 .watch-edit{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid var(--sep)}
 .watch-edit input,.watch-edit select{margin:0;min-height:32px;font-size:12.5px}
+.watch-edit select{width:auto}
 .watch-edit .wide{flex:1 1 200px}
 .watch-edit .watch-num.wide input{flex:1;width:auto;min-width:0}
 .watch-edit button{margin:0}
