@@ -256,7 +256,7 @@ $("add").onclick=async()=>{
       if(added.length){
         notice("Added " + added.length + " video(s) · Skipped " + dups.length + " duplicate(s): " + dupMsg, false);
       }else{
-        notice("Already have it — not downloaded: " + dupMsg, false);
+        notice("Not added: " + dupMsg, false);
       }
       $("urls").value=dups.map(d=>d.url).join("\n");
     }else{

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import threading
 import time
@@ -17,26 +16,14 @@ from typing import Callable
 
 from .errors import get_logger, log_failure
 from .library import VIDEO_EXTENSIONS
-from .queue import extract_video_code
+from .queue import owned_key, video_key
 
 REFRESH_SECONDS = 6 * 3600
 RETRY_SECONDS = 30 * 60
 FIRST_DELAY = 30
 LIST_TIMEOUT = 300
 
-# Short outputs this app names itself: owning a clip is not owning the film.
-_CLIP_RE = re.compile(r'\.(trim|preview\d+s|clip\d+s-\d+s)(?=[._])', re.IGNORECASE)
-
 _log = get_logger('cloud_index')
-
-
-def video_key(text: str) -> tuple[str, bool] | None:
-    """``(code, uncensored)``: the uncensored release is another video, not a duplicate.
-
-    Only ``CODE-uncensored…`` counts; the word is also common inside titles.
-    """
-    code = extract_video_code(text)
-    return (code, f'{code}-uncensored' in str(text).lower()) if code else None
 
 
 class CloudIndex:
@@ -63,8 +50,7 @@ class CloudIndex:
     def _index_locked(self) -> None:
         self._keys = {}
         for name in self._names:
-            base = name.rsplit('/', 1)[-1]
-            key = None if _CLIP_RE.search(base) else video_key(base)
+            key = owned_key(name.rsplit('/', 1)[-1])
             if key:
                 self._keys.setdefault(key, name)
 

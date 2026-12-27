@@ -43,12 +43,23 @@ DISK_RECHECK_SECONDS = 60.0
 _VIDEO_CODE_RE = re.compile(r'(?<![a-z0-9])(fc2-ppv-\d{5,8}|[a-z]{2,8}-\d{2,6})(?![a-z0-9])', re.IGNORECASE)
 
 
+# Short outputs this app names itself: owning a clip is not owning the film.
+_CLIP_RE = re.compile(r'\.(trim|preview\d+s|clip\d+s-\d+s)(?=[._])', re.IGNORECASE)
+# MissAV and 123AV serve one video under many paths: /dm26/th/CODE, /en/CODE, /CODE.
+_SITE_PREFIX_RE = re.compile(r'^(?:/dm\d+|/[a-z]{2}(?:-[a-z]{2})?)+(?=/)', re.IGNORECASE)
+
+
 def _norm_url(url: str) -> str:
+    """The same video gives the same text, whatever its mirror, language or /dmNN/ prefix."""
     try:
         p = urlsplit(str(url or '').strip())
+        host = (p.hostname or '').lower().removeprefix('www.')
         path = p.path.rstrip('/') or '/'
+        if host in MISSAV_VIDEO_HOSTS or host == '123av.com':
+            path = _SITE_PREFIX_RE.sub('', path).lower()
+            host = host if host == '123av.com' else 'missav'
         q = f'?{p.query}' if p.query else ''
-        return f'{p.scheme.lower()}://{(p.hostname or "").lower()}{path}{q}'
+        return f'{p.scheme.lower()}://{host}{path}{q}'
     except Exception:
         return str(url or '').strip().lower().rstrip('/')
 
@@ -58,13 +69,27 @@ def extract_video_code(text: str) -> str:
     return m.group(1).lower() if m else ''
 
 
-def _scan_existing_videos(root: Path) -> tuple[dict[str, str], dict[str, str]]:
-    """Return ``(url_to_rel, code_to_rel)`` for existing video files under ``root``."""
+def video_key(text: str) -> tuple[str, bool] | None:
+    """``(code, uncensored)``: the uncensored release is another video, not a duplicate.
+
+    Only ``CODE-uncensored…`` counts; the word is also common inside titles.
+    """
+    code = extract_video_code(text)
+    return (code, f'{code}-uncensored' in str(text).lower()) if code else None
+
+
+def owned_key(file_name: str) -> tuple[str, bool] | None:
+    """``video_key`` of a saved film, or None for a clip or preview cut from one."""
+    return None if _CLIP_RE.search(file_name) else video_key(file_name)
+
+
+def _scan_existing_videos(root: Path) -> tuple[dict[str, str], dict[tuple[str, bool], str]]:
+    """Return ``(url_to_rel, key_to_rel)`` for existing video files under ``root``."""
     url_to_rel: dict[str, str] = {}
-    code_to_rel: dict[str, str] = {}
+    key_to_rel: dict[tuple[str, bool], str] = {}
     root_res = Path(root).resolve()
     if not root_res.is_dir():
-        return url_to_rel, code_to_rel
+        return url_to_rel, key_to_rel
     for dirpath, dirnames, filenames in os.walk(root_res, followlinks=False):
         dirnames[:] = [d for d in dirnames if not d.startswith('.')]
         cur = Path(dirpath)
@@ -78,9 +103,9 @@ def _scan_existing_videos(root: Path) -> tuple[dict[str, str], dict[str, str]]:
             if fp.suffix.lower() in VIDEO_EXTENSIONS:
                 rel = fp.relative_to(root_res).as_posix()
                 videos_by_stem[fp.stem] = fp
-                code = extract_video_code(fp.stem)
-                if code and code not in code_to_rel:
-                    code_to_rel[code] = rel
+                key = owned_key(fn)
+                if key:
+                    key_to_rel.setdefault(key, rel)
         for fn in filenames:
             if not fn.endswith('.info.json') or fn.startswith('.'):
                 continue
@@ -95,7 +120,7 @@ def _scan_existing_videos(root: Path) -> tuple[dict[str, str], dict[str, str]]:
             u = info.get('url') if isinstance(info, dict) else None
             if isinstance(u, str) and u.strip():
                 url_to_rel.setdefault(_norm_url(u), vpath.relative_to(root_res).as_posix())
-    return url_to_rel, code_to_rel
+    return url_to_rel, key_to_rel
 
 
 def _parse_retry_delays() -> tuple[float, ...]:
@@ -455,13 +480,19 @@ class QueueManager:
         if not isinstance(batch, list) or not 1 <= len(batch) <= 100:
             raise ValueError('Provide 1 to 100 jobs')
         validated = [validate_job(raw) for raw in batch]
-        url_to_rel, code_to_rel = _scan_existing_videos(self.root) if skip_duplicates else ({}, {})
+        url_to_rel, key_to_rel = _scan_existing_videos(self.root) if skip_duplicates else ({}, {})
         with self._condition:
             existing_jobs: dict[str, str] = {}
+            ended: dict[str, list] = {}  # gave up, cancelled or interrupted: a new job replaces them
             if skip_duplicates:
                 for j in self._jobs:
-                    if j.get('status') in {'pending', 'running', 'cancelling', 'completed'}:
-                        existing_jobs.setdefault(_norm_url(j.get('url', '')), str(j.get('status')))
+                    key = _norm_url(j['url'])
+                    if j['status'] == 'failed' and j.get('next_retry_at', 0) > 0:
+                        existing_jobs.setdefault(key, 'waiting to retry; press Retry to start now')
+                    elif j['status'] in {'failed', 'cancelled', 'interrupted'}:
+                        ended.setdefault(key, []).append(j['id'])
+                    else:
+                        existing_jobs.setdefault(key, j['status'])
             seen_batch: set[str] = set()
             to_add = []
             duplicates = []
@@ -478,9 +509,9 @@ class QueueManager:
                     elif nu in url_to_rel:
                         dup_reason = f'Duplicate file on disk: {url_to_rel[nu]}'
                     else:
-                        code = extract_video_code(u)
-                        if code and code in code_to_rel:
-                            dup_reason = f'Duplicate file ({code.upper()}): {code_to_rel[code]}'
+                        key = video_key(u)
+                        if key in key_to_rel:
+                            dup_reason = f'Duplicate file ({key[0].upper()}): {key_to_rel[key]}'
                         elif not allow_cloud:
                             in_cloud = self.find_in_cloud(u)
                             if in_cloud:
@@ -490,15 +521,18 @@ class QueueManager:
                     continue
                 seen_batch.add(nu)
                 to_add.append(settings)
-            if self._closed or len(self._jobs) + len(to_add) > MAX_JOBS:
+            replaced = {i for settings in to_add for i in ended.get(_norm_url(settings['url']), ())}
+            before = self._jobs
+            kept = [j for j in before if j['id'] not in replaced]
+            if self._closed or len(kept) + len(to_add) > MAX_JOBS:
                 raise ValueError('Queue is closed or full; clear finished jobs')
             jobs = [self._new_job(settings) for settings in to_add]
             if jobs:
-                self._jobs.extend(jobs)
+                self._jobs = kept + jobs
                 try:
                     self._save()
                 except Exception:
-                    del self._jobs[-len(jobs):]
+                    self._jobs = before
                     raise
                 self._condition.notify_all()
             return self._client_rows(jobs), duplicates
