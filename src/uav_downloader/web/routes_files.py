@@ -7,6 +7,7 @@ statuses by server.py's do_POST, exactly as before.
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import converter as converter_mod
 from . import filemanager as filemanager_mod
 from . import pikpak as pikpak_mod
 
@@ -102,6 +103,12 @@ def _pikpak_ls(req, data, ctx):
     req._send(200, pikpak_mod.list_folder(str(data.get('folder') or ''), str(data.get('token') or '')))
 
 
+def _gdrive_folders(req, data, ctx):
+    if not set(data) <= {'path'} or not isinstance(data.get('path', ''), str):
+        raise ValueError('Expected optional path')
+    req._send(200, converter_mod.list_drive_folders(data.get('path', '')))
+
+
 _PULL_KEYS = {
     'id', 'folder', 'subtitle_mode', 'convert_preset', 'enhance_preset',
     'export_dest', 'export_folder', 'delete_source', 'delete_after_export', 'direct_gdrive',
@@ -139,6 +146,7 @@ POST_ROUTES = {
     '/api/files/save': _files_save,
     '/api/files/download': _files_download,
     '/api/files/download-ticket': _files_download_ticket,
+    '/api/gdrive/folders': _gdrive_folders,
     '/api/pikpak/ls': _pikpak_ls,
     '/api/pikpak/pull': _pikpak_pull,
 }

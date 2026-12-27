@@ -18,9 +18,10 @@ import time
 from typing import Any, Callable
 
 from .library import (
-    IMAGE_EXTENSIONS, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, fit_stem, output_path, resolve_safe_path, sanitize_segment,
+    IMAGE_EXTENSIONS, PHOTO_EXTENSIONS, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, fit_stem, output_path, resolve_safe_path, sanitize_segment,
 )
 from .errors import get_logger, log_failure, public_error
+from .photo_batch import PhotoBatch
 from .runner_pause import ExportStep, ResumableRunner
 
 _log = get_logger('web.converter')
@@ -128,6 +129,39 @@ def default_cloud_folder(kind: str = 'gdrive') -> str:
     if not cleaned or cleaned.startswith('-') or '..' in cleaned:
         return 'converted'
     return cleaned
+
+
+def drive_parts(path: str) -> list[str]:
+    """Folder names of a Drive path, exactly as they are on Drive ('/' = My Drive itself).
+
+    Not sanitize_segment: Drive allows names like ``Q&A: 2024``, and changing one would
+    send the file to a new folder beside the chosen one.
+    """
+    parts = [p for p in str(path or '').split('/') if p.strip()]
+    if any(p.strip() in {'.', '..'} or len(p) > 255 or re.search(r'[\x00-\x1f\x7f]', p) for p in parts):
+        raise ValueError('Invalid Google Drive folder')
+    return parts
+
+
+def list_drive_folders(path: str = '') -> dict[str, Any]:
+    """Folders inside a Drive folder; ``exists`` is False for one that is not there yet."""
+    parts = drive_parts(path or default_cloud_folder('gdrive'))
+    if not gdrive_available():
+        raise ValueError(f'Google Drive rclone remote "{gdrive_remote()}:" is not configured')
+    try:
+        proc = subprocess.run(
+            [rclone_bin(), 'lsjson', f"{gdrive_remote()}:{'/'.join(parts)}", '--dirs-only', '--no-modtime', '--no-mimetype'],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise ValueError('Google Drive did not answer in time. Try again.') from None
+    out: dict[str, Any] = {'parts': parts, 'folders': [], 'exists': True}
+    if proc.returncode != 0:
+        if proc.returncode == 3 or b'directory not found' in proc.stderr.lower():
+            return {**out, 'exists': False}
+        _log.warning('Listing Drive folders failed: rclone exit %s', proc.returncode)
+        raise ValueError('Could not read the Google Drive folders. Try again.')
+    out['folders'] = sorted({str(i['Name']) for i in json.loads(proc.stdout or b'[]')}, key=str.casefold)
+    return out
 
 
 def _rclone_config_candidates() -> list[Path]:
@@ -599,13 +633,25 @@ def _upload_file_to_gdrive(
     folder_path: str,
     on_pct: Callable[[int], None] | None = None,
     on_proc: Callable[[Any], None] | None = None,
+    *,
+    keep_existing: bool = False,
 ) -> None:
+    """``keep_existing``: fail rather than replace a different file of the same name."""
     exe = rclone_bin()
     rem = gdrive_remote()
-    parts = [sanitize_segment(p) for p in str(folder_path or '').split('/') if p.strip()]
+    parts = drive_parts(folder_path)
     remote_rel = '/'.join([*parts, src.name])
+    if keep_existing:
+        # rclone 1.60 (on the server) ignores --immutable for a single file, so this copies
+        # "the folder, but only this name", with the name on stdin (no pattern characters).
+        what = ['copy', str(src.parent), f"{rem}:{'/'.join(parts)}", '--files-from-raw', '-',
+                '--no-traverse', '--immutable']
+        if not src.is_file():  # a missing name would be skipped without an error
+            raise ValueError('The file is gone')
+    else:
+        what = ['copyto', str(src), f'{rem}:{remote_rel}']
     cmd = [
-        exe, 'copyto', str(src), f'{rem}:{remote_rel}',
+        exe, *what,
         '--stats', '1s', '--stats-one-line',
         '--stats-log-level', 'NOTICE', '--log-level', 'NOTICE',
         '--drive-skip-gdocs',
@@ -614,7 +660,7 @@ def _upload_file_to_gdrive(
         cmd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.PIPE if keep_existing else subprocess.DEVNULL,
         text=True,
         errors='replace',
     )
@@ -622,6 +668,12 @@ def _upload_file_to_gdrive(
         on_proc(proc)
     tail: list[str] = []
     try:
+        if keep_existing:
+            try:
+                proc.stdin.write(src.name + '\n')
+                proc.stdin.close()
+            except OSError:
+                pass  # rclone already ended; its exit code says why
         assert proc.stderr is not None
         for line in proc.stderr:
             text = line.strip()
@@ -637,6 +689,8 @@ def _upload_file_to_gdrive(
         if on_proc is not None:
             on_proc(None)
     if proc.returncode != 0:
+        if keep_existing and any('immutable' in line.lower() for line in tail):
+            raise ValueError('A file with this name is already on Google Drive; it was not replaced')
         reason = tail[-1][:220] if tail else f'exit code {proc.returncode}'
         raise ValueError(f'Google Drive upload failed: {reason}')
 
@@ -653,6 +707,7 @@ class CloudExportRunner(ResumableRunner):
         self.root = Path(root).resolve()
         self._notifier = notifier
         self._history = history
+        self._photos = PhotoBatch(self.KIND, notifier, history)
         self._init_resume(task_store)
         # rel_path -> bool: another task still needs the local file, so auto-clean keeps it.
         self.in_use: Callable[[str], bool] = lambda rel_path: False
@@ -711,8 +766,8 @@ class CloudExportRunner(ResumableRunner):
         if dest not in {'pikpak', 'gdrive', 'both'}:
             raise ValueError('Export destination must be pikpak, gdrive, or both')
         target = resolve_safe_path(self.root, rel_path, must_exist=True)
-        if target.suffix.lower() not in (VIDEO_EXTENSIONS | SUBTITLE_EXTENSIONS):
-            raise ValueError('Only video or subtitle files can be exported')
+        if target.suffix.lower() not in (VIDEO_EXTENSIONS | SUBTITLE_EXTENSIONS | PHOTO_EXTENSIONS):
+            raise ValueError('Only video, image or subtitle files can be exported')
         if dest in {'pikpak', 'both'} and not pikpak_mod.available():
             raise ValueError('PikPak CLI is not installed on this server')
         if dest in {'gdrive', 'both'} and not gdrive_available():
@@ -786,6 +841,8 @@ class CloudExportRunner(ResumableRunner):
                     current = None
                     self._worker_thread = None  # decided to exit, under the lock
                 self._persist_locked()
+                if current is None or current['target'].suffix.lower() not in PHOTO_EXTENSIONS:
+                    self._photos.flush()
 
     def _set_stage(self, stage: str, percent: int | None = None) -> None:
         with self._lock:
@@ -818,6 +875,9 @@ class CloudExportRunner(ResumableRunner):
         files = _collect_export_files(target, item['include_subtitles'] and target.suffix.lower() in VIDEO_EXTENSIONS)
         targets = ['pikpak', 'gdrive'] if dest == 'both' else [dest]
         uploaded_to: list[str] = []
+        photo = target.suffix.lower() in PHOTO_EXTENSIONS
+        where = ', '.join(f"{'PikPak:/' if t == 'pikpak' else 'GDrive:'}{custom_folder or default_cloud_folder(t)}"
+                          + (f'/{sub_dir}' if sub_dir else '') for t in targets) if photo else ''
         def _set_proc(p: Any) -> None:
             with self._lock:
                 self._active_proc = p
@@ -830,6 +890,8 @@ class CloudExportRunner(ResumableRunner):
                     raise ValueError('Cancelled by user')
                 base = custom_folder or default_cloud_folder(provider)
                 folder_path = f'{base}/{sub_dir}' if sub_dir else base
+                if provider == 'gdrive':  # the chosen folder as it is on Drive, local names made safe
+                    folder_path = '/'.join([*drive_parts(base), *(sanitize_segment(p) for p in sub_dir.split('/') if p)])
                 if provider == 'pikpak':
                     self._set_stage(f'pikpak:{folder_path}', int((done_ops / total_ops) * 100))
                     parent_id = ensure_pikpak_folder(folder_path)
@@ -854,10 +916,11 @@ class CloudExportRunner(ResumableRunner):
                                 f'gdrive:{fpath.name}', b + int((p / 100.0) * s),
                             ),
                             on_proc=_set_proc,
+                            **({'keep_existing': True} if photo else {}),
                         )
                         done_ops += 1
                     uploaded_to.append(f'GDrive:{folder_path}')
-                    self.on_uploaded(f'{folder_path}/{target.name}')
+                    self.on_uploaded('/'.join([*drive_parts(folder_path), target.name]))
             cleaned = False
             size = target.stat().st_size if target.is_file() else 0
             kept = bool(item.get('delete_after_export')) and self.in_use(item['rel_path'])
@@ -898,6 +961,9 @@ class CloudExportRunner(ResumableRunner):
                     'kept_in_use': kept,
                     'finished_at': int(time.time()),
                 })
+            if photo:
+                self._photos.sent(where, target.name, size)
+                return
             if self._notifier:
                 self._notifier.notify(
                     'completed',
@@ -924,6 +990,12 @@ class CloudExportRunner(ResumableRunner):
                 })
             if not cancelled:
                 log_failure(_log, 'Cloud Export failed', exc, traceback=False)
+            if photo:
+                if cancelled:
+                    self._photos.cancelled(where, target.name)
+                else:
+                    self._photos.failed(where, target.name, public_error(exc, type(exc).__name__))
+                return
             if self._notifier and not cancelled:
                 self._notifier.notify('failed', 'Cloud Export failed', f"{item['rel_path']}: {public_error(exc, type(exc).__name__)}")
             if self._history:

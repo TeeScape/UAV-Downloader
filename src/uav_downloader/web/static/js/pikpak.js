@@ -9,7 +9,7 @@ function renderPikPakBanner() {
     if (t.convert_preset && t.convert_preset !== "none") steps.push("convert:" + t.convert_preset);
     if (t.enhance_preset && t.enhance_preset !== "none") steps.push("enhance:" + t.enhance_preset);
     if (t.subtitle_mode && t.subtitle_mode !== "none") steps.push("sub:" + t.subtitle_mode);
-    if (t.export_dest && t.export_dest !== "none") steps.push("export:" + t.export_dest);
+    if (t.phase !== "direct_gdrive" && t.export_dest && t.export_dest !== "none") steps.push("export:" + t.export_dest);
     renderTaskBanner(b, (t.phase === "direct_gdrive" ? "Sent to Google Drive: " : "Pulled from PikPak: ") + (t.path || t.name) + (steps.length ? " · queued [" + steps.join(" → ") + "]" : ""), false, "");
   } else if (t.status === "failed" || t.status === "cancelled") {
     renderTaskBanner(b, "PikPak pull " + t.status + " (" + (t.name || "") + "): " + (t.error || "Unknown error"), true, "");
@@ -22,6 +22,11 @@ function renderPikPakBanner() {
   if (ppExpTask && ppExpTask.status === "running") parts.push("Uploading (" + ppExpTask.dest + "): " + (ppExpTask.stage || ppExpTask.path) + " (" + (ppExpTask.percent || 0) + "%)");
   renderTaskBanner(pb, parts.length ? parts.join(" · ") : "", false, "");
 }
+const PHOTO_RE = /\.(jpe?g|jfif|png|webp|gif|bmp|avif|heic|heif|tiff?)$/i;
+// Picture sets reuse names like 001.jpg, so pictures keep the PikPak folder they came from.
+function ppHere() { return ppPath.slice(1).map(p => p.name.replace(/\//g, "_")).join("/"); }
+function ppIsPhoto(id) { const item = ppItems.find(i => i.id === id); return !!item && PHOTO_RE.test(item.name); }
+function ppPhotoFolder(id) { return ppIsPhoto(id) ? $("pp-folder").value.trim() || ppHere() : ""; }
 function renderPikPak() {
   renderPikPakBanner();
   const crumbs = $("pp-crumbs"), cFrag = document.createDocumentFragment();
@@ -53,7 +58,7 @@ function renderPikPak() {
       pchk.onchange = () => { if (pchk.checked) ppSelected.add(item.id); else ppSelected.delete(item.id); updatePpBatchBar(); };
       nameRow.append(pchk);
     }
-    const ppName = node("p", undefined, "pp-name"); ppName.append(icon(item.kind === "folder" ? "folder" : "film"), node("span", item.name)); nameRow.append(ppName);
+    const ppName = node("p", undefined, "pp-name"); ppName.append(icon(item.kind === "folder" ? "folder" : (PHOTO_RE.test(item.name) ? "image" : "film")), node("span", item.name)); nameRow.append(ppName);
     left.append(nameRow);
     const sub = item.kind === "folder" ? "Folder" : fmtBytes(item.size) + (item.mime ? " · " + item.mime : "");
     left.append(node("p", sub, "meta"));
@@ -69,7 +74,7 @@ function renderPikPak() {
           notice("");
           const res = await api("/api/pikpak/pull", {
             id: item.id,
-            folder: $("pp-folder").value.trim(),
+            folder: ppPhotoFolder(item.id) || $("pp-folder").value.trim(),
             subtitle_mode: $("pp-sub").value,
             convert_preset: $("pp-convert").value,
             enhance_preset: $("pp-enhance").value,
@@ -84,7 +89,7 @@ function renderPikPak() {
         } catch (e) { notice(e.message); }
       };
       const driveBtn = node("button", "→ Drive"); driveBtn.type = "button";
-      driveBtn.title = "Stream straight from PikPak to Google Drive (no space used on the server)";
+      driveBtn.title = "Choose a Google Drive folder and stream straight there (no space used on the server)";
       driveBtn.onclick = () => pikpakDirectDrive([item.id]);
       right.append(driveBtn, pullBtn);
     }
@@ -160,25 +165,101 @@ if ($("pp-rec-pull")) $("pp-rec-pull").onclick = () => applyPikPakRecipe("none",
 updatePikPakSummary();
 if ($("pp-b-all")) $("pp-b-all").onclick = () => { for (const it of ppItems) { if (it.kind !== "folder") ppSelected.add(it.id); } renderPikPak(); };
 if ($("pp-b-clear")) $("pp-b-clear").onclick = () => { ppSelected.clear(); renderPikPak(); };
+// Google Drive folder picker. Resolves to {folder, sub}, or null when it is closed without choosing.
+// Nothing is created on Drive here: a new folder appears when the first file arrives.
+const DRIVE_LAST = "uav_drive_folder";
+function chooseDriveFolder({title, what, okText, start, sub, subOn}) {
+  const dlg = $("drive-dialog"), find = $("drive-find"), okBtn = $("drive-ok"), subBox = $("drive-sub");
+  const seen = new Map(); // path -> answer, for this opening only
+  let parts = null, view = null, failed = "", want = 0;
+  const keyOf = p => "/" + p.join("/");
+  const full = () => parts.concat(subBox.checked && sub ? sub.split("/") : []);
+  function draw() {
+    const crumbs = document.createDocumentFragment();
+    ["My Drive"].concat(parts || []).forEach((name, i) => {
+      if (i) crumbs.append(node("span", "›", "meta"));
+      const btn = node("button", name); btn.type = "button"; btn.onclick = () => open((parts || []).slice(0, i)); crumbs.append(btn);
+    });
+    $("drive-crumbs").replaceChildren(crumbs);
+    okBtn.disabled = !parts;
+    $("drive-dest").textContent = parts ? "Destination: " + ["My Drive"].concat(full()).join(" / ") : "Loading…";
+    const list = $("drive-list"), rows = document.createDocumentFragment();
+    const row = (iconName, text, path) => { const btn = iconBtn(iconName, text, "drive-row"); btn.type = "button"; btn.onclick = () => open(path); rows.append(btn); };
+    if (failed) {
+      const retry = node("button", "Try again"); retry.type = "button"; retry.onclick = () => open(parts);
+      rows.append(node("p", failed, "hint"), retry);
+    } else if (!view) rows.append(node("p", "Loading folders…", "hint"));
+    else {
+      const typed = find.value.trim(), name = typed.replace(/\//g, "_"), low = name.toLowerCase();
+      const hits = view.folders.filter(f => f.toLowerCase().includes(low));
+      for (const f of hits) row("folder", f, parts.concat(f));
+      if (name && name !== "." && name !== ".." && !view.folders.some(f => f.toLowerCase() === low)) row("folder", "New folder “" + name + "”", parts.concat(name));
+      if (!hits.length && !name) rows.append(node("p", view.exists ? "No folders in here." : "New folder. It is created when the first file is sent.", "hint"));
+    }
+    list.replaceChildren(rows);
+  }
+  async function open(path) { // path: folder names, or null for the server's default folder
+    const mine = ++want;
+    parts = path; view = path && seen.get(keyOf(path)) || null; failed = ""; find.value = "";
+    draw(); $("drive-list").scrollTop = 0;
+    if (view) return;
+    try {
+      const res = await api("/api/gdrive/folders", path ? {path: keyOf(path)} : {});
+      seen.set(keyOf(res.parts), res);
+      if (mine !== want) return;
+      parts = res.parts; view = res;
+    } catch (e) { if (mine !== want) return; failed = friendlyError(e.message); }
+    draw();
+  }
+  $("drive-title").textContent = title; $("drive-what").textContent = what; okBtn.textContent = okText;
+  $("drive-sub-row").hidden = !sub; $("drive-sub-label").textContent = "Keep in a subfolder: " + (sub || ""); subBox.checked = !!sub && !!subOn;
+  subBox.onchange = draw; find.oninput = draw;
+  find.onkeydown = event => { if (event.key !== "Enter") return; event.preventDefault(); const first = $("drive-list").querySelector(".drive-row"); if (find.value.trim() && first) first.click(); };
+  return new Promise(resolve => {
+    let picked = null;
+    okBtn.onclick = () => { picked = {folder: keyOf(parts), sub: subBox.checked && sub ? sub : ""}; dlg.close(); };
+    $("drive-cancel").onclick = () => dlg.close();
+    dlg.onclose = () => { want++; resolve(picked); };
+    dlg.showModal();
+    if (window.matchMedia && matchMedia("(pointer:coarse)").matches) $("drive-cancel").focus(); // no keyboard over the list on phones
+    open(start ? start.split("/").filter(p => p.trim()) : null);
+  });
+}
 async function pikpakDirectDrive(ids) {
+  let last = "";
+  try { last = localStorage.getItem(DRIVE_LAST) || ""; } catch (_) {}
+  const first = ppItems.find(i => i.id === ids[0]);
+  const to = await chooseDriveFolder({
+    title: "Send to Google Drive", okText: "Send here", what: ids.length === 1 && first ? first.name : ids.length + " files",
+    start: $("pp-export-folder").value.trim() || last, sub: ppHere(), subOn: ids.some(ppIsPhoto),
+  });
+  if (!to) return false;
+  try { localStorage.setItem(DRIVE_LAST, to.folder); } catch (_) {}
   let ok = 0; const fails = [];
   for (const id of ids) {
+    if (ids.length > 1 && $("pp-batch-count")) $("pp-batch-count").textContent = "Queueing " + (ok + fails.length + 1) + "/" + ids.length + "…";
     try {
-      const res = await api("/api/pikpak/pull", {id, direct_gdrive: true, export_folder: $("pp-export-folder").value.trim()});
+      const res = await api("/api/pikpak/pull", {id, folder: to.sub, direct_gdrive: true, export_folder: to.folder});
       ppTask = res.task || ppTask; ok++;
     } catch (e) { fails.push(friendlyError(e.message)); }
   }
   if (fails.length) notice("PikPak → Drive: " + ok + " queued · " + fails.length + " failed — " + fails[0]);
   else notice("PikPak → Drive: " + ok + " queued (streams directly, no server disk used)", true);
   renderPikPakBanner(); refreshPikPakStatus();
+  return true;
 }
-if ($("pp-b-drive")) $("pp-b-drive").onclick = async () => { const ids = Array.from(ppSelected); if (!ids.length) return; await pikpakDirectDrive(ids); ppSelected.clear(); renderPikPak(); };
+if ($("pp-browse")) $("pp-browse").onclick = async () => {
+  const to = await chooseDriveFolder({title: "Choose a Google Drive folder", okText: "Use this folder", what: "For Pull & Run with export to Google Drive", start: $("pp-export-folder").value.trim()});
+  if (to) $("pp-export-folder").value = to.folder === "/" ? "/" : to.folder.slice(1);
+};
+if ($("pp-b-drive")) $("pp-b-drive").onclick = async () => { const ids = Array.from(ppSelected); if (!ids.length) return; if (!await pikpakDirectDrive(ids)) return; ppSelected.clear(); renderPikPak(); };
+if ($("pp-b-drive")) guardBusy($("pp-b-drive"));
 if ($("pp-b-pull")) $("pp-b-pull").onclick = async () => {
   for (const id of Array.from(ppSelected)) {
     try {
       const res = await api("/api/pikpak/pull", {
         id,
-        folder: $("pp-folder").value.trim(),
+        folder: ppPhotoFolder(id) || $("pp-folder").value.trim(),
         subtitle_mode: $("pp-sub").value,
         convert_preset: $("pp-convert").value,
         enhance_preset: $("pp-enhance").value,

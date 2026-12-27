@@ -21,6 +21,8 @@ VIDEO_EXTENSIONS = frozenset({
 })
 SUBTITLE_EXTENSIONS = frozenset({'.srt'})
 IMAGE_EXTENSIONS = frozenset({'.jpg', '.jpeg', '.png', '.webp'})
+# Pictures that can be sent to the cloud on their own; covers stay with IMAGE_EXTENSIONS.
+PHOTO_EXTENSIONS = IMAGE_EXTENSIONS | {'.gif', '.bmp', '.avif', '.heic', '.heif', '.tif', '.tiff', '.jfif'}
 MAX_SUBTITLE_BYTES = 5 * 1024 * 1024
 _LANG_SUFFIXES = (
     ('.zh-TW.srt', 'zh-TW'),

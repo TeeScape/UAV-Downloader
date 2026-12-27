@@ -14,10 +14,11 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
-from .library import VIDEO_EXTENSIONS, sanitize_segment
+from .library import PHOTO_EXTENSIONS, VIDEO_EXTENSIONS, sanitize_segment
 from .errors import get_logger, log_failure, public_error
+from .photo_batch import PhotoBatch
 from .runner_pause import ExportStep, ResumableRunner
 
 _log = get_logger('web.pikpak')
@@ -155,7 +156,10 @@ class PikPakPullRunner(ResumableRunner):
         self._export_runner = export_runner
         self._notifier = notifier
         self._history = history
+        self._photos = PhotoBatch(self.KIND, notifier, history)
         self._init_resume(task_store)
+        # Called with the Drive path of each video streamed to Google Drive.
+        self.on_uploaded: Callable[[str], None] = lambda remote_path: None
         self._lock = threading.RLock()
         self._state: dict[str, Any] = {'status': 'idle', 'queued': 0}
         self._queue: list[dict[str, Any]] = []
@@ -206,7 +210,7 @@ class PikPakPullRunner(ResumableRunner):
         delete_after_export: bool = False,
         direct_gdrive: bool = False,
     ) -> dict[str, Any]:
-        from .converter import CONVERT_PRESETS
+        from .converter import CONVERT_PRESETS, drive_parts
         from .enhance import ENHANCE_PRESETS
 
         if subtitle_mode not in {'none', 'th', 'ja', 'en', 'zh', 'all'}:
@@ -223,16 +227,31 @@ class PikPakPullRunner(ResumableRunner):
 
         info = get_info(file_id)
         if info['kind'] != 'file':
-            raise ValueError('Please select a video file, not a folder')
+            raise ValueError('Please select a file, not a folder')
         safe_name = sanitize_segment(os.path.basename(info['name'] or f'{file_id}.mp4'))
         ext = Path(safe_name).suffix.lower()
         is_video_mime = info['mime'].startswith(('video/', 'audio/'))
-        if ext not in VIDEO_EXTENSIONS and not is_video_mime:
-            raise ValueError('Selected PikPak file is not a video or audio file')
-        if ext not in VIDEO_EXTENSIONS:
+        own_ext = os.path.splitext(info['name'])[1].lower()
+        image = ext not in VIDEO_EXTENSIONS and not is_video_mime and own_ext in PHOTO_EXTENSIONS
+        if image:
+            if ext != own_ext:  # a very long name was cut
+                safe_name = safe_name[:170].rstrip(' .') + own_ext
+            # Video steps do not apply; the file is only copied.
+            subtitle_mode = convert_preset = enhance_preset = 'none'
+            delete_source = False
+        elif ext not in VIDEO_EXTENSIONS and not is_video_mime:
+            raise ValueError('Selected PikPak file is not a video, audio or image file')
+        elif ext not in VIDEO_EXTENSIONS:
             safe_name += '.mp4'
 
-        cleaned_folder = sanitize_segment(folder) if str(folder or '').strip() else ''
+        export_folder = str(export_folder or '')
+        if not export_folder.strip():
+            export_folder = ''
+        if direct_gdrive:  # a folder path inside export_folder: picture sets reuse names like 001.jpg
+            cleaned_folder = '/'.join(drive_parts(folder))
+            drive_parts(export_folder)
+        else:
+            cleaned_folder = sanitize_segment(folder) if str(folder or '').strip() else ''
         item = {
             'id': info['id'],
             'name': safe_name,
@@ -242,10 +261,11 @@ class PikPakPullRunner(ResumableRunner):
             'convert_preset': convert_preset,
             'enhance_preset': enhance_preset,
             'export_dest': export_dest,
-            'export_folder': str(export_folder or '').strip(),
+            'export_folder': export_folder,
             'delete_source': bool(delete_source),
             'delete_after_export': bool(delete_after_export),
             'direct_gdrive': bool(direct_gdrive),
+            'image': image,
         }
         if item['direct_gdrive']:
             # Streams PikPak -> Drive; nothing touches local disk, so the
@@ -324,18 +344,23 @@ class PikPakPullRunner(ResumableRunner):
                     current = None
                     self._worker_thread = None  # decided to exit, under the lock
                 self._persist_locked()
+                if current is None or not current.get('image'):
+                    self._photos.flush()
 
     def _direct_to_gdrive(self, item: dict[str, Any]) -> None:
-        from .converter import _PCT_RE, default_cloud_folder, gdrive_remote, rclone_bin
+        from .converter import _PCT_RE, default_cloud_folder, drive_parts, gdrive_remote, rclone_bin
+        image = bool(item.get('image'))
+        where = 'Google Drive'
         try:
+            parts = drive_parts(item.get('export_folder') or default_cloud_folder('gdrive')) + drive_parts(item['folder'])
+            where = f"{gdrive_remote()}:{'/'.join(parts)}"
             raw = run_cli('download', item['id'], '--url-only')
             url = next((ln.strip() for ln in reversed(raw.splitlines()) if ln.strip().startswith('https://')), '')
             if not url:
                 raise ValueError('PikPak did not return a download link')
-            parts = [sanitize_segment(p) for p in str(item.get('export_folder') or default_cloud_folder('gdrive')).split('/') if p.strip()]
             dest = f"{gdrive_remote()}:{'/'.join([*parts, item['name']])}"
             proc = subprocess.Popen(
-                [rclone_bin(), 'copyurl', url, dest,
+                [rclone_bin(), 'copyurl', url, dest, '--no-clobber',
                  '--stats', '1s', '--stats-one-line', '--stats-log-level', 'NOTICE', '--log-level', 'NOTICE'],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                 text=True, errors='replace')
@@ -362,10 +387,16 @@ class PikPakPullRunner(ResumableRunner):
             if self._cancelled.is_set():
                 raise ValueError('Cancelled by user')
             if proc.returncode != 0:
+                if any('already exist' in line for line in tail):
+                    raise ValueError('A file with this name is already on Google Drive; it was not replaced')
                 raise ValueError('PikPak → Drive failed: ' + (tail[-1][:220] if tail else f'exit code {proc.returncode}'))
             with self._lock:
                 self._state.update(status='completed', percent=100, downloaded=item['size'],
                                    path=dest, finished_at=int(time.time()))
+            if image:
+                self._photos.sent(where, item['name'], item['size'])
+                return
+            self.on_uploaded('/'.join([*parts, item['name']]))
             if self._history:
                 self._history.record('pikpak', 'completed', item['name'], detail='PikPak → ' + dest, size=item['size'])
             if self._notifier:
@@ -381,6 +412,12 @@ class PikPakPullRunner(ResumableRunner):
                                    finished_at=int(time.time()))
             if not cancelled:
                 log_failure(_log, 'PikPak → Google Drive failed', exc, traceback=False)
+            if image:
+                if cancelled:
+                    self._photos.cancelled(where, item['name'])
+                else:
+                    self._photos.failed(where, item['name'], public_error(exc, type(exc).__name__))
+                return
             if self._notifier and not cancelled:
                 self._notifier.notify('failed', 'PikPak → Google Drive failed', f"{item['name']}: {public_error(exc, type(exc).__name__)}")
             if self._history:
@@ -403,6 +440,7 @@ class PikPakPullRunner(ResumableRunner):
             out = dest_dir / f"{out.stem}_{int(time.time())}{out.suffix}"
 
         size = item['size']
+        where = 'server: ' + (item['folder'] or 'downloads')
         with self._lock:
             item['partial'] = out.relative_to(self.root).as_posix()
             self._persist_locked()
@@ -498,7 +536,9 @@ class PikPakPullRunner(ResumableRunner):
                     'path': rel_path,
                     'finished_at': int(time.time()),
                 })
-            if self._history:
+            if item.get('image'):
+                self._photos.sent(where, item['name'], out_sz)
+            elif self._history:
                 self._history.record('pikpak', 'completed', rel_path, detail='Pulled from PikPak', size=out_sz)
         except Exception as exc:
             if self._stopping():
@@ -513,6 +553,12 @@ class PikPakPullRunner(ResumableRunner):
                 })
             if not cancelled:
                 log_failure(_log, 'PikPak Pull failed', exc, traceback=False)
+            if item.get('image'):
+                if cancelled:
+                    self._photos.cancelled(where, item['name'])
+                else:
+                    self._photos.failed(where, item['name'], public_error(exc, type(exc).__name__))
+                return
             if self._notifier and not cancelled:
                 self._notifier.notify('failed', 'PikPak Pull failed', f"{item['name']}: {public_error(exc, type(exc).__name__)}")
             if self._history:

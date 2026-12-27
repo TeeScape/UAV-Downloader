@@ -43,6 +43,20 @@ async function openFmEditor(relPath) {
   } catch (e) { notice(e.message); }
 }
 function closeFmEditor() { fmEditingPath = ""; if ($("fm-editor")) $("fm-editor").hidden = true; if ($("fm-ed-text")) $("fm-ed-text").value = ""; }
+const fmCanSend = e => !e.is_dir && (e.kind === "video" || e.kind === "image" || e.ext === "srt");
+async function sendFmToDrive(entries) {
+  let ok = 0; const fails = [], items = entries.filter(fmCanSend), skipped = entries.length - items.length;
+  if (!items.length) { notice("Only videos, images and .srt subtitles can be sent to Google Drive. Open a folder to select the files in it."); return; }
+  for (const e of items) {
+    if (items.length > 1 && $("fm-batch-count")) $("fm-batch-count").textContent = "Queueing " + (ok + fails.length + 1) + "/" + items.length + "…";
+    try { await api("/api/library/export", {path: e.path, dest: "gdrive", include_subtitles: e.kind === "video"}); ok++; fmSelected.delete(e.path); }
+    catch (err) { fails.push(e.name + ": " + friendlyError(err.message)); }
+  }
+  const head = "Google Drive: " + ok + " queued" + (skipped ? " · " + skipped + " skipped (folders and other file types)" : "");
+  if (fails.length) notice(head + " · " + fails.length + " failed — " + fails[0]);
+  else notice(head + ". Progress is in Tasks.", true);
+  renderFiles();
+}
 function updateFmBatchBar() {
   const bar = $("fm-batch"), cnt = $("fm-batch-count");
   if (!bar || !cnt) return;
@@ -124,6 +138,12 @@ function renderFiles() {
       const dlBtn = node("button", "Download"); dlBtn.type = "button";
       dlBtn.onclick = () => downloadFmFile(e.path, e.name);
       acts.append(dlBtn);
+      if (fmCanSend(e)) {
+        const driveBtn = node("button", "→ Drive"); driveBtn.type = "button";
+        driveBtn.title = "Send a copy to Google Drive";
+        driveBtn.onclick = () => sendFmToDrive([e]);
+        acts.append(guardBusy(driveBtn));
+      }
     }
     const renBtn = node("button", "Rename / Move"); renBtn.type = "button";
     renBtn.onclick = async () => {
@@ -225,6 +245,10 @@ if ($("fm-upload-btn") && $("fm-up-file")) {
 }
 if ($("fm-b-all")) $("fm-b-all").onclick = () => { for (const e of (fmData && fmData.entries) || []) fmSelected.add(e.path); renderFiles(); };
 if ($("fm-b-clear")) $("fm-b-clear").onclick = () => { fmSelected.clear(); renderFiles(); };
+if ($("fm-b-drive")) {
+  $("fm-b-drive").onclick = () => sendFmToDrive(((fmData && fmData.entries) || []).filter(e => fmSelected.has(e.path)));
+  guardBusy($("fm-b-drive"));
+}
 if ($("fm-b-move")) $("fm-b-move").onclick = async () => {
   const items = Array.from(fmSelected);
   if (!items.length) return;

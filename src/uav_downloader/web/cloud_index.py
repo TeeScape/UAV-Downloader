@@ -3,6 +3,7 @@
 The video names under the export folder are listed with rclone every few hours into
 state/cloud_index.json; a finished export is added at once. Lookups read memory only, so
 adding to the queue never waits for the network. A failed listing keeps the last good one.
+Videos sent to a folder chosen by hand are remembered too; only their own folders are listed.
 """
 from __future__ import annotations
 
@@ -85,6 +86,7 @@ class CloudIndex:
         folder = converter.default_cloud_folder('gdrive')
         with self._lock:
             self._new = []
+            known = list(self._names)
         try:
             proc = self._run(
                 [converter.rclone_bin(), 'lsf', '-R', '--files-only', '--fast-list',
@@ -98,14 +100,36 @@ class CloudIndex:
         if proc.returncode != 0:
             _log.warning('Listing Drive failed: rclone exit %s', proc.returncode)
             return False
+        elsewhere = self._still_there([n for n in known if not n.startswith(folder + '/')])
         names = [f'{folder}/{line}' for line in proc.stdout.decode('utf-8', 'replace').splitlines()
                  if Path(line).suffix.lower() in VIDEO_EXTENSIONS]
         with self._lock:
-            self._names = list(dict.fromkeys(names + self._new))
+            self._names = list(dict.fromkeys(names + elsewhere + self._new))
             self._at = self._clock()
             self._index_locked()
             self._save_locked()
         return True
+
+    def _still_there(self, names: list[str]) -> list[str]:
+        """The given Drive paths without those deleted or moved since."""
+        from . import converter
+        groups: dict[str, list[str]] = {}
+        for name in names:
+            groups.setdefault(name.rpartition('/')[0], []).append(name)
+        kept: list[str] = []
+        for folder, group in groups.items():
+            try:
+                proc = self._run([converter.rclone_bin(), 'lsf', '--files-only', f'{converter.gdrive_remote()}:{folder}'],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=60)
+            except (OSError, subprocess.SubprocessError):
+                kept += group
+                continue
+            if proc.returncode == 0:
+                there = set(proc.stdout.decode('utf-8', 'replace').splitlines())
+                kept += [n for n in group if n.rpartition('/')[2] in there]
+            elif proc.returncode != 3:  # 3 = the folder is gone
+                kept += group
+        return kept
 
     def _loop(self) -> None:
         time.sleep(max(FIRST_DELAY, min(REFRESH_SECONDS, self._at + REFRESH_SECONDS - self._clock())))

@@ -196,7 +196,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
     export_runner.in_use = lambda rel: task_board.uses(rel, ignore='export')
     cloud_index = cloud_index_mod.CloudIndex(
         state_dir, autostart=os.environ.get('UAV_CLOUD_INDEX', '1') != '0')
-    export_runner.on_uploaded = cloud_index.add
+    export_runner.on_uploaded = pikpak_runner.on_uploaded = cloud_index.add
     queue.find_in_cloud = cloud_index.find
     def _on_download_complete(job):
         rel_path = str(job.get('output_path') or '').strip()

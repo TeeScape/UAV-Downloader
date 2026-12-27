@@ -7,7 +7,7 @@ import shutil
 import tempfile
 from typing import Any
 
-from .library import VIDEO_EXTENSIONS, sanitize_segment
+from .library import PHOTO_EXTENSIONS, VIDEO_EXTENSIONS, sanitize_segment
 
 TEXT_EXTENSIONS = {
     '.srt', '.vtt', '.ass', '.ssa', '.txt', '.json', '.log', '.md', '.csv', '.nfo', '.xml', '.yml', '.yaml',
@@ -48,7 +48,7 @@ def _entry_kind(path: Path) -> str:
         return 'video'
     if ext in TEXT_EXTENSIONS:
         return 'text'
-    if ext in {'.jpg', '.jpeg', '.png', '.webp', '.gif'}:
+    if ext in PHOTO_EXTENSIONS:
         return 'image'
     return 'file'
 

@@ -370,6 +370,16 @@ mark{padding:0 2px;border-radius:3px;background:var(--warn-bg);color:inherit}
 #notice:empty{display:none}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}}
 
+.dialog{width:520px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);padding:24px;border:1px solid var(--swc-popover-border-color);border-radius:var(--swc-corner-radius-extra-large-default);background:var(--raised);color:var(--ink);overscroll-behavior:contain}
+.dialog[open]{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;animation:rise var(--swc-animation-duration-300) var(--swc-animation-ease-in-out)}
+.dialog::backdrop{background:rgb(0 0 0 / .4)}
+.dialog .meta,.dialog .pipe-summary,.drive-row span{overflow-wrap:anywhere}
+.dialog .crumbs button{white-space:normal;text-align:left}
+.dialog-actions{justify-content:flex-end}
+.drive-list{display:grid;align-content:start;height:min(300px,36dvh);overflow-y:auto;border-block:1px solid var(--line);padding:4px 0}
+.drive-list>.hint{padding:24px 12px;text-align:center}.drive-list>button{justify-self:center}
+.drive-list>.drive-row{justify-self:stretch;justify-content:flex-start;background:transparent;text-align:left;white-space:normal}.drive-list>.drive-row:hover{background:var(--fill)}
+
 /* ---- Smaller screens ---- */
 @media(max-width:1240px){.dl-cols{grid-template-columns:minmax(0,1fr)}.lib-row-top{flex-wrap:wrap}.lib-row-info{flex-basis:calc(100% - 160px)}.lib-row-actions{margin-left:auto}}
 @media(max-width:1000px){

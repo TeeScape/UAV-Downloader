@@ -163,6 +163,7 @@
 <span id="fm-batch-count" class="batch-count">0 selected</span>
 <button id="fm-b-all" type="button">Select all</button>
 <button id="fm-b-clear" type="button">Clear</button>
+<button id="fm-b-drive" type="button">→ Drive Selected</button>
 <button id="fm-b-move" class="primary" type="button">Move Selected</button>
 <button id="fm-b-del" class="danger" type="button">Delete Selected</button>
 </div>
@@ -195,6 +196,7 @@
 <div class="pp-step"><div class="pp-step-title"><span class="step-num">3</span>Cloud Backup</div>
 <label><span>Export result to cloud</span><select id="pp-export"><option value="none">Keep on server only</option><option value="pikpak">PikPak (/converted)</option><option value="gdrive">Google Drive (gdrive:converted)</option><option value="both">Both PikPak + Google Drive</option></select></label>
 <label><span>Cloud folder (optional)</span><input id="pp-export-folder" type="text" placeholder="converted"></label>
+<div class="actions"><button id="pp-browse" type="button">Browse Google Drive</button></div>
 <label class="toggle"><input id="pp-del-after" type="checkbox"><span>Auto-delete local file after cloud upload</span></label>
 </div>
 </div>
@@ -341,4 +343,13 @@
 </div>
 </div>
 </main></div>
+<dialog id="drive-dialog" class="dialog" aria-labelledby="drive-title">
+<div><h2 id="drive-title">Send to Google Drive</h2><p id="drive-what" class="meta"></p></div>
+<nav id="drive-crumbs" class="crumbs" aria-label="Google Drive path"></nav>
+<input id="drive-find" type="text" aria-label="Find a folder or name a new one" placeholder="Find a folder, or type a new name" autocomplete="off" spellcheck="false" maxlength="180">
+<div id="drive-list" class="drive-list"></div>
+<label id="drive-sub-row" class="toggle"><input id="drive-sub" type="checkbox"><span id="drive-sub-label"></span></label>
+<p id="drive-dest" class="pipe-summary" role="status"></p>
+<div class="actions dialog-actions"><button id="drive-cancel" type="button">Cancel</button><button id="drive-ok" class="primary accent" type="button">Send here</button></div>
+</dialog>
 <p id="notice" role="status" aria-live="polite"></p></body></html>
