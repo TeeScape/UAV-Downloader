@@ -215,7 +215,7 @@ def _convert(req, data, ctx):
 
 
 def _export(req, data, ctx):
-    allowed_keys = {'path', 'dest', 'remote_folder', 'include_subtitles', 'delete_after_export'}
+    allowed_keys = {'path', 'dest', 'remote_folder', 'include_subtitles', 'delete_after_export', 'flat'}
     if not set(data) <= allowed_keys or 'path' not in data or 'dest' not in data:
         raise ValueError('Expected path and dest')
     if not isinstance(data['path'], str) or not isinstance(data['dest'], str):
@@ -226,6 +226,8 @@ def _export(req, data, ctx):
         remote_folder=str(data.get('remote_folder') or ''),
         include_subtitles=bool(data.get('include_subtitles', True)),
         delete_after_export=bool(data.get('delete_after_export', False)),
+        picked=bool(data.get('remote_folder')),
+        flat=data.get('flat') is True,
     )
     req._send(202, {'export_task': task})
 

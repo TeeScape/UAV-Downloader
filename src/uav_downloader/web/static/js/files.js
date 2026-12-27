@@ -47,9 +47,12 @@ const fmCanSend = e => !e.is_dir && (e.kind === "video" || e.kind === "image" ||
 async function sendFmToDrive(entries) {
   let ok = 0; const fails = [], items = entries.filter(fmCanSend), skipped = entries.length - items.length;
   if (!items.length) { notice("Only videos, images and .srt subtitles can be sent to Google Drive. Open a folder to select the files in it."); return; }
+  const dirs = new Set(items.map(e => e.path.split("/").slice(0, -1).join("/")));
+  const to = await pickDriveTarget(items.length === 1 ? items[0].name : items.length + " files", dirs.size === 1 ? Array.from(dirs)[0] : "", true);
+  if (!to) return;
   for (const e of items) {
     if (items.length > 1 && $("fm-batch-count")) $("fm-batch-count").textContent = "Queueing " + (ok + fails.length + 1) + "/" + items.length + "…";
-    try { await api("/api/library/export", {path: e.path, dest: "gdrive", include_subtitles: e.kind === "video"}); ok++; fmSelected.delete(e.path); }
+    try { await api("/api/library/export", {path: e.path, dest: "gdrive", include_subtitles: e.kind === "video", remote_folder: to.folder, flat: dirs.size === 1 && !to.sub}); ok++; fmSelected.delete(e.path); }
     catch (err) { fails.push(e.name + ": " + friendlyError(err.message)); }
   }
   const head = "Google Drive: " + ok + " queued" + (skipped ? " · " + skipped + " skipped (folders and other file types)" : "");

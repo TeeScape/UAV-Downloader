@@ -70,6 +70,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pikpak, 'get_info', lambda i: _f(i, 'a.jpg') if i == 'a' else _d(i, 'Top'))
     monkeypatch.setattr(pikpak, 'run_cli', lambda *a, **k: 'https://dl.example/x\n')
     monkeypatch.setattr(pikpak.subprocess, 'Popen', Proc)
+    env.there = {}
+    monkeypatch.setattr(converter, 'drive_sizes', lambda target: env.there.get(target))
     monkeypatch.setattr(converter, 'gdrive_remote', lambda: 'gdrive')
     monkeypatch.setattr(converter, 'default_cloud_folder', lambda kind='gdrive': 'converted')
     return env

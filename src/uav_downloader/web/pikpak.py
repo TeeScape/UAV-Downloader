@@ -17,6 +17,7 @@ import time
 from typing import Any, Callable
 
 from .library import PHOTO_EXTENSIONS, VIDEO_EXTENSIONS, sanitize_segment
+from .drive_target import DriveFileExists, drive_args, drive_join, drive_parts, drive_reason
 from .errors import get_logger, log_failure, public_error
 from .photo_batch import PhotoBatch
 from .runner_pause import ExportStep, ResumableRunner
@@ -232,7 +233,7 @@ class PikPakPullRunner(ResumableRunner):
         delete_after_export: bool = False,
         direct_gdrive: bool = False,
     ) -> dict[str, Any]:
-        from .converter import CONVERT_PRESETS, drive_parts
+        from .converter import CONVERT_PRESETS
         from .enhance import ENHANCE_PRESETS
 
         if subtitle_mode not in {'none', 'th', 'ja', 'en', 'zh', 'all'}:
@@ -294,7 +295,6 @@ class PikPakPullRunner(ResumableRunner):
         ``folder`` is the path under ``export_folder`` that the content goes to. The worker reads
         the PikPak folder, so a large one does not hold up the request.
         """
-        from .converter import drive_parts
         if not check_id(folder_id):  # '' would be the whole PikPak
             raise ValueError('Invalid PikPak file or folder ID')
         info = get_info(folder_id)
@@ -350,6 +350,35 @@ class PikPakPullRunner(ResumableRunner):
                     break
         return files, skipped
 
+    def _leave_out_sent(self, item: dict[str, Any], files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The files without those that are on Drive already, same name and size.
+
+        Only a shortcut for sending a folder again: a file missed here is found by its own copy.
+        """
+        from .converter import default_cloud_folder, drive_sizes
+        base = item['export_folder'] or default_cloud_folder('gdrive')
+        new: list[dict[str, Any]] = []
+        there: dict[str, dict[str, set[int]]] = {}
+        try:
+            if drive_sizes(drive_join(base, item['folder'])) is None:
+                return files  # a first send: nothing to look for
+            for file in files:
+                if self._cancelled.is_set() or self._closing.is_set():
+                    raise ValueError('Cancelled by user')
+                where = drive_join(base, file['folder'])
+                if where not in there:
+                    there[where] = drive_sizes(where) or {}
+                if file['size'] not in there[where].get(file['name'], ()):
+                    new.append(file)
+                elif not file['image']:
+                    self.on_uploaded(drive_join(where, file['name']))
+        except ValueError as exc:
+            if self._cancelled.is_set() or self._closing.is_set():
+                raise
+            log_failure(_log, 'Looking for files already on Drive failed', exc, traceback=False)
+            return files
+        return new
+
     def _queue_folder(self, item: dict[str, Any]) -> None:
         """Replace a queued folder by its files, or by nothing when it cannot be read whole."""
         with self._lock:
@@ -358,16 +387,20 @@ class PikPakPullRunner(ResumableRunner):
             files, skipped = self._folder_files(item)
             if not files:
                 raise ValueError('No video, audio or image files in this folder')
+            found = len(files)
+            files = self._leave_out_sent(item, files)
+            already = found - len(files)
             with self._lock:
                 if self._cancelled.is_set():
                     raise ValueError('Cancelled by user')
                 self._queue[:0] = files
                 self._current = None  # saved together with its files: a restart must not queue them twice
                 self._persist_locked()
-                self._state.update(status='completed', percent=100, finished_at=int(time.time()))
+                self._state.update(status='completed', percent=100, already=already, finished_at=int(time.time()))
             if self._history:
                 self._history.record(self.KIND, 'completed', item['name'], detail=(
                     f"Folder → Google Drive: {len(files)} file{'' if len(files) == 1 else 's'} queued"
+                    + (f' · {already} already there' if already else '')
                     + (f' · {skipped} of other types skipped' if skipped else '')))
         except Exception as exc:
             if self._stopping():
@@ -456,19 +489,20 @@ class PikPakPullRunner(ResumableRunner):
                     self._photos.flush()
 
     def _direct_to_gdrive(self, item: dict[str, Any]) -> None:
-        from .converter import _PCT_RE, default_cloud_folder, drive_parts, gdrive_remote, rclone_bin
+        from .converter import _PCT_RE, default_cloud_folder, gdrive_remote, on_drive, rclone_bin
         image = bool(item.get('image'))
         where = 'Google Drive'
         try:
-            parts = drive_parts(item.get('export_folder') or default_cloud_folder('gdrive')) + drive_parts(item['folder'])
-            where = f"{gdrive_remote()}:{'/'.join(parts)}"
+            folder = drive_join(item.get('export_folder') or default_cloud_folder('gdrive'), item['folder'])
+            target = drive_join(folder, item['name'])
+            where = f"{gdrive_remote()}:{'/'.join(drive_parts(folder))}"
             raw = run_cli('download', item['id'], '--url-only')
             url = next((ln.strip() for ln in reversed(raw.splitlines()) if ln.strip().startswith('https://')), '')
             if not url:
                 raise ValueError('PikPak did not return a download link')
-            dest = f"{gdrive_remote()}:{'/'.join([*parts, item['name']])}"
+            dest = f"{gdrive_remote()}:{'/'.join(drive_parts(target))}"
             proc = subprocess.Popen(
-                [rclone_bin(), 'copyurl', url, dest, '--no-clobber',
+                [rclone_bin(), 'copyurl', url, *drive_args(gdrive_remote(), target), '--no-clobber',
                  '--stats', '1s', '--stats-one-line', '--stats-log-level', 'NOTICE', '--log-level', 'NOTICE'],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                 text=True, errors='replace')
@@ -494,20 +528,27 @@ class PikPakPullRunner(ResumableRunner):
                 self._active_proc = None
             if self._cancelled.is_set():
                 raise ValueError('Cancelled by user')
+            already = False
             if proc.returncode != 0:
-                if any('already exist' in line for line in tail):
-                    raise ValueError('A file with this name is already on Google Drive; it was not replaced')
-                raise ValueError('PikPak → Drive failed: ' + (tail[-1][:220] if tail else f'exit code {proc.returncode}'))
+                if not any('already exist' in line for line in tail):
+                    raise ValueError('PikPak → Drive failed: ' + drive_reason(tail, proc.returncode))
+                if not on_drive(folder, item['name'], item['size']):
+                    raise DriveFileExists
+                already = True  # sent before: not a failure
             with self._lock:
-                self._state.update(status='completed', percent=100, downloaded=item['size'],
+                self._state.update(already=already, status='completed', percent=100, downloaded=item['size'],
                                    path=dest, finished_at=int(time.time()))
             if image:
-                self._photos.sent(where, item['name'], item['size'])
+                if already:
+                    self._photos.already(where, item['name'])
+                else:
+                    self._photos.sent(where, item['name'], item['size'])
                 return
-            self.on_uploaded('/'.join([*parts, item['name']]))
+            self.on_uploaded(target)
             if self._history:
-                self._history.record('pikpak', 'completed', item['name'], detail='PikPak → ' + dest, size=item['size'])
-            if self._notifier:
+                self._history.record('pikpak', 'completed', item['name'], size=0 if already else item['size'],
+                                     detail=('Already on Google Drive: ' if already else 'PikPak → ') + dest)
+            if self._notifier and not already:
                 self._notifier.notify('completed', 'PikPak → Google Drive done', dest)
         except Exception as exc:
             if self._stopping():

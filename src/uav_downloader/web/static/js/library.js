@@ -423,7 +423,9 @@ function renderLibrary() {
     expBtn.onclick = async () => {
       try {
         notice("");
-        await api("/api/library/export", {path: v.path, dest: expSel.value, include_subtitles: true, delete_after_export: expCleanChk.checked});
+        const to = expSel.value === "pikpak" ? {} : await pickLibraryDrive([v.path]);
+        if (!to) return;
+        await api("/api/library/export", {...to, path: v.path, dest: expSel.value, include_subtitles: true, delete_after_export: expCleanChk.checked});
         await refreshLibrary();
       } catch (e) { notice(e.message); }
     };
@@ -471,7 +473,9 @@ function renderLibrary() {
       driveBtn.disabled = true;
       try {
         notice("");
-        await api("/api/library/export", {path: v.path, dest: "gdrive", include_subtitles: true});
+        const to = await pickLibraryDrive([v.path]);
+        if (!to) return;
+        await api("/api/library/export", {...to, path: v.path, dest: "gdrive", include_subtitles: true});
         notice("Uploading to Google Drive: " + v.name, true);
         await refreshLibrary();
       } catch (e) { notice(e.message); }
@@ -1097,15 +1101,25 @@ if ($("lib-b-sub")) $("lib-b-sub").onclick = () => {
   if (!items.length) { notice("All selected videos already have Thai subtitles", true); return; }
   runLibBatch("Thai Sub", items, (p) => api("/api/library/subtitle/generate", {path: p, mode: "th", asr_engine: engChoice, translator: txChoice}), {skipped: all.length - items.length});
 };
-if ($("lib-b-cloud")) $("lib-b-cloud").onclick = () => {
+// The Drive folder for library videos, as fields of an export request; null when the picker is closed.
+async function pickLibraryDrive(paths) {
+  const dirs = new Set(paths.map((p) => p.split("/").slice(0, -1).join("/"))), one = dirs.size === 1;
+  const what = (paths.length === 1 ? paths[0].split("/").pop() : paths.length + " videos") + ", with subtitles" + (one ? "" : ". Each keeps its own subfolder");
+  const to = await pickDriveTarget(what, one ? Array.from(dirs)[0] : "", true);
+  return to && {remote_folder: to.folder, flat: one && !to.sub};
+}
+if ($("lib-b-cloud")) $("lib-b-cloud").onclick = async () => {
   const dest = ($("lib-b-dest") && $("lib-b-dest").value) || "gdrive";
   const items = Array.from(libSelected), box = $("lib-b-clean"), clean = !!(box && box.checked);
+  if (!items.length || libBatchBusy) return;
+  const to = dest === "pikpak" ? {} : await pickLibraryDrive(items);
+  if (!to) return;
   if (clean) {
     const bytes = items.reduce((sum, p) => sum + ((libVideoByPath(p) || {}).size || 0), 0);
     if (!confirm("Upload " + items.length + " video(s) (" + fmtBytes(bytes) + "), then delete each one and its subtitles from the server once its upload succeeds?")) return;
     box.checked = false;
   }
-  runLibBatch("Send to Cloud", items, (p) => api("/api/library/export", {path: p, dest, include_subtitles: true, delete_after_export: clean}));
+  runLibBatch("Send to Cloud", items, (p) => api("/api/library/export", {...to, path: p, dest, include_subtitles: true, delete_after_export: clean}));
 };
 if ($("lib-b-del")) $("lib-b-del").onclick = () => {
   const items = Array.from(libSelected);

@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from .drive_target import drive_args, drive_parts
 from .errors import get_logger, log_failure
 from .library import VIDEO_EXTENSIONS
 from .queue import owned_key, video_key
@@ -67,7 +68,7 @@ class CloudIndex:
         """Drive path of the video this URL would download again, or ''."""
         key = video_key(url)
         with self._lock:
-            return self._keys.get(key, '') if key else ''
+            return '/'.join(drive_parts(self._keys.get(key, ''))) if key else ''
 
     def add(self, name: str) -> None:
         if Path(name).suffix.lower() not in VIDEO_EXTENSIONS:
@@ -119,15 +120,15 @@ class CloudIndex:
         kept: list[str] = []
         for folder, group in groups.items():
             try:
-                proc = self._run([converter.rclone_bin(), 'lsf', '--files-only', f'{converter.gdrive_remote()}:{folder}'],
-                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=60)
+                proc = self._run([converter.rclone_bin(), 'lsf', '--files-only', *drive_args(converter.gdrive_remote(), folder)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=60)
             except (OSError, subprocess.SubprocessError):
                 kept += group
                 continue
             if proc.returncode == 0:
                 there = set(proc.stdout.decode('utf-8', 'replace').splitlines())
                 kept += [n for n in group if n.rpartition('/')[2] in there]
-            elif proc.returncode != 3:  # 3 = the folder is gone
+            elif proc.returncode != 3 and not (folder.startswith('{') and b'notFound' in (getattr(proc, 'stderr', None) or b'')):  # 3 = the folder is gone
                 kept += group
         return kept
 

@@ -21,7 +21,7 @@ class PhotoBatch:
 
     def _reset(self) -> None:
         self._where, self._first = '', ''
-        self._sent = self._size = self._failed = 0
+        self._sent = self._size = self._failed = self._already = 0
         self._error, self._cancelled = '', False
 
     def _add(self, where: str, name: str, **changes) -> None:
@@ -34,6 +34,9 @@ class PhotoBatch:
 
     def sent(self, where: str, name: str, size: int = 0) -> None:
         self._add(where, name, _sent=lambda n: n + 1, _size=lambda n: n + size)
+
+    def already(self, where: str, name: str) -> None:
+        self._add(where, name, _already=lambda n: n + 1)
 
     def failed(self, where: str, name: str, reason: str) -> None:
         self._add(where, name, _failed=lambda n: n + 1, _error=lambda e: e or f'{name}: {reason}')
@@ -48,9 +51,11 @@ class PhotoBatch:
     def _flush_locked(self) -> None:
         if not self._first:
             return
-        total = self._sent + self._failed + self._cancelled
+        total = self._sent + self._already + self._failed + self._cancelled
         name = self._first if total == 1 else f'{self._first} and {total - 1} more'
         detail = f'{self._sent} image{"" if self._sent == 1 else "s"} → {self._where}'
+        if self._already:
+            detail += f' · {self._already} already there'
         if self._failed:
             detail += f' · {self._failed} failed ({self._error})'
         if self._cancelled:
@@ -61,7 +66,7 @@ class PhotoBatch:
         try:
             if self._history:
                 self._history.record(self._kind, status, name, detail=detail, size=size)
-            if self._notifier and (status == 'failed' or not cancelled):
+            if self._notifier and (status == 'failed' or (sent and not cancelled)):
                 self._notifier.notify(status, 'Images sent to the cloud' if status == 'completed' else
                                       'Some images were not sent to the cloud' if sent else
                                       'Images were not sent to the cloud', detail)

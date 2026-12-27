@@ -30,12 +30,16 @@ def _until(check, timeout=5):
 
 # --- listing ---------------------------------------------------------------------------------
 
+def _row(name):
+    return {'name': name, 'id': f'id-{name}', 'modified': '2026-01-02'}
+
+
 def _rclone(monkeypatch, names=(), code=0, err=b''):
     calls = []
 
     def run(argv, **_kw):
         calls.append(argv)
-        return SimpleNamespace(returncode=code, stdout=json.dumps([{'Name': n, 'IsDir': True} for n in names]).encode(), stderr=err)
+        return SimpleNamespace(returncode=code, stdout=json.dumps([{'Name': n, 'IsDir': True, 'ID': f'id-{n}', 'ModTime': '2026-01-02T03:04:05Z'} for n in names]).encode(), stderr=err)
     monkeypatch.setattr(converter.subprocess, 'run', run)
     return calls
 
@@ -48,7 +52,7 @@ def _rclone(monkeypatch, names=(), code=0, err=b''):
 ])
 def test_lists_the_folders_of_the_right_place(monkeypatch, path, remote, parts):
     calls = _rclone(monkeypatch, ['b', 'A', 'ค: ง'])
-    assert converter.list_drive_folders(path) == {'parts': parts, 'folders': ['A', 'b', 'ค: ง'], 'exists': True}
+    assert converter.list_drive_folders(path) == {'parts': parts, 'folders': [_row('A'), _row('b'), _row('ค: ง')], 'exists': True}
     assert calls[0][1:3] == ['lsjson', remote] and '--dirs-only' in calls[0]
 
 
@@ -82,7 +86,7 @@ def test_route(monkeypatch):
     req = SimpleNamespace(_send=lambda *a: sent.append(a))
     route = routes_files.POST_ROUTES['/api/gdrive/folders']
     route(req, {}, None)
-    assert sent == [(200, {'parts': ['converted'], 'folders': ['A'], 'exists': True})]
+    assert sent == [(200, {'parts': ['converted'], 'folders': [_row('A')], 'exists': True})]
     for bad in ({'path': 1}, {'path': None}, {'x': 'y'}):
         with pytest.raises(ValueError):
             route(req, bad, None)
@@ -130,9 +134,10 @@ def test_a_video_goes_to_the_chosen_folder(pull, chosen, sub, dest):
     assert runner.uploaded == [dest.split(':', 1)[1]]
 
 
-def test_a_video_already_in_that_folder_is_not_replaced(pull):
+def test_another_video_with_that_name_is_not_replaced(pull, monkeypatch):
     runner, calls, out = pull
     out.update(text='Failed to copyurl: CopyURL failed: file already exist\n', code=1)
+    monkeypatch.setattr(converter, 'drive_sizes', lambda target: {'a.mp4': {8}})
     runner.enqueue('a.mp4', direct_gdrive=True, export_folder='/Movies')
     snap = _done(runner)
     assert '--no-clobber' in calls[0]

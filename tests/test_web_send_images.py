@@ -113,7 +113,8 @@ def test_folder_cannot_climb_out(pull, folder):
         runner.enqueue('a', direct_gdrive=True, folder=folder)
 
 
-def test_a_set_gives_one_row_and_one_alert_and_names_the_failure(pull):
+def test_a_set_gives_one_row_and_one_alert_and_names_the_failure(pull, monkeypatch):
+    monkeypatch.setattr(converter, 'drive_sizes', lambda target: {'2.jpg': {99}})
     make, names = pull
     runner, fake, history, alerts = make(taken={'2.jpg'})
     fake.gate.clear()
