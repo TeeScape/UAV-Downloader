@@ -26,6 +26,8 @@ _log = get_logger('web.pikpak')
 ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 TOKEN_RE = re.compile(r'^[A-Za-z0-9_.=-]{1,512}$')
 CLI_TIMEOUT_S = 60
+MAX_FOLDER_FILES = 1000  # each one is a queued task, saved for a restart
+MAX_FOLDER_LISTINGS = 500
 
 
 def cli_bin() -> str:
@@ -120,6 +122,26 @@ def get_info(file_id: str) -> dict[str, Any]:
         'size': size,
         'mime': str(data.get('mime_type') or ''),
     }
+
+
+def sendable_name(name: str, mime: str, *, keep_name: bool) -> tuple[str, bool]:
+    """(safe file name, is it a picture) of a video, audio or image file; ('', False) for others."""
+    safe = sanitize_segment(os.path.basename(name))
+    ext, own_ext = Path(safe).suffix.lower(), os.path.splitext(name)[1].lower()
+    if ext in VIDEO_EXTENSIONS:
+        return safe, False
+    if mime.startswith(('video/', 'audio/')):
+        return (safe if keep_name and ext else safe + '.mp4'), False
+    if own_ext not in PHOTO_EXTENSIONS:
+        return '', False
+    if ext != own_ext:  # a very long name was cut
+        safe = safe[:170].rstrip(' .') + own_ext
+    return safe, True
+
+
+def _folder_segment(name: str) -> str:
+    cleaned = re.sub(r'[/\x00-\x1f\x7f]', '_', name)[:180].strip()
+    return '_' if cleaned in {'', '.', '..'} else cleaned
 
 
 def _bytes_on_disk(path: Path) -> int:
@@ -228,21 +250,12 @@ class PikPakPullRunner(ResumableRunner):
         info = get_info(file_id)
         if info['kind'] != 'file':
             raise ValueError('Please select a file, not a folder')
-        safe_name = sanitize_segment(os.path.basename(info['name'] or f'{file_id}.mp4'))
-        ext = Path(safe_name).suffix.lower()
-        is_video_mime = info['mime'].startswith(('video/', 'audio/'))
-        own_ext = os.path.splitext(info['name'])[1].lower()
-        image = ext not in VIDEO_EXTENSIONS and not is_video_mime and own_ext in PHOTO_EXTENSIONS
-        if image:
-            if ext != own_ext:  # a very long name was cut
-                safe_name = safe_name[:170].rstrip(' .') + own_ext
-            # Video steps do not apply; the file is only copied.
+        safe_name, image = sendable_name(info['name'] or f'{file_id}.mp4', info['mime'], keep_name=direct_gdrive)
+        if not safe_name:
+            raise ValueError('Selected PikPak file is not a video, audio or image file')
+        if image:  # video steps do not apply; the file is only copied
             subtitle_mode = convert_preset = enhance_preset = 'none'
             delete_source = False
-        elif ext not in VIDEO_EXTENSIONS and not is_video_mime:
-            raise ValueError('Selected PikPak file is not a video, audio or image file')
-        elif ext not in VIDEO_EXTENSIONS:
-            safe_name += '.mp4'
 
         export_folder = str(export_folder or '')
         if not export_folder.strip():
@@ -274,6 +287,101 @@ class PikPakPullRunner(ResumableRunner):
                         export_dest='gdrive', delete_source=False, delete_after_export=False)
 
         return self._submit(item)
+
+    def enqueue_folder(self, folder_id: str, *, folder: str = '', export_folder: str = '') -> dict[str, Any]:
+        """Send every video, audio and image file in a PikPak folder, subfolders included, to Drive.
+
+        ``folder`` is the path under ``export_folder`` that the content goes to. The worker reads
+        the PikPak folder, so a large one does not hold up the request.
+        """
+        from .converter import drive_parts
+        if not check_id(folder_id):  # '' would be the whole PikPak
+            raise ValueError('Invalid PikPak file or folder ID')
+        info = get_info(folder_id)
+        if info['kind'] != 'folder':
+            raise ValueError('Please select a folder')
+        export_folder = export_folder if export_folder.strip() else ''
+        drive_parts(export_folder)
+        return self._submit({
+            'id': info['id'], 'name': info['name'] or info['id'], 'size': 1, 'folder': '/'.join(drive_parts(folder)),
+            'subtitle_mode': 'none', 'export_dest': 'gdrive', 'export_folder': export_folder,
+            'direct_gdrive': True, 'tree': True,
+        })
+
+    def _folder_files(self, item: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+        """(queue items for the files to send, how many other files there are)."""
+        files: list[dict[str, Any]] = []
+        skipped = listings = 0
+        todo, seen = [(item['id'], item['folder'])], {item['id']}
+        while todo:
+            folder_id, path = todo.pop(0)
+            token = ''
+            while True:
+                if self._cancelled.is_set() or self._closing.is_set():
+                    raise ValueError('Cancelled by user')
+                listings += 1
+                if listings > MAX_FOLDER_LISTINGS:
+                    raise ValueError('This folder is too large. Send its subfolders one at a time.')
+                page = list_folder(folder_id, token)
+                for entry in page['items']:
+                    if entry['kind'] == 'folder':
+                        if entry['id'] and entry['id'] not in seen:
+                            seen.add(entry['id'])
+                            todo.append((entry['id'], '/'.join(p for p in (path, _folder_segment(entry['name'])) if p)))
+                        continue
+                    try:
+                        name, image = sendable_name(entry['name'], entry['mime'], keep_name=True)
+                    except ValueError:
+                        name = ''
+                    if not name:
+                        skipped += 1
+                        continue
+                    files.append({
+                        'id': check_id(entry['id']), 'name': name, 'size': max(1, entry['size']), 'folder': path,
+                        'subtitle_mode': 'none', 'export_dest': 'gdrive', 'export_folder': item['export_folder'],
+                        'direct_gdrive': True, 'image': image,
+                    })
+                if len(files) > MAX_FOLDER_FILES:
+                    raise ValueError(f'More than {MAX_FOLDER_FILES:,} files. Send its subfolders one at a time.')
+                with self._lock:
+                    self._state['found'] = len(files)
+                token = page['next']
+                if not token:
+                    break
+        return files, skipped
+
+    def _queue_folder(self, item: dict[str, Any]) -> None:
+        """Replace a queued folder by its files, or by nothing when it cannot be read whole."""
+        with self._lock:
+            self._state['phase'] = 'folder'
+        try:
+            files, skipped = self._folder_files(item)
+            if not files:
+                raise ValueError('No video, audio or image files in this folder')
+            with self._lock:
+                if self._cancelled.is_set():
+                    raise ValueError('Cancelled by user')
+                self._queue[:0] = files
+                self._current = None  # saved together with its files: a restart must not queue them twice
+                self._persist_locked()
+                self._state.update(status='completed', percent=100, finished_at=int(time.time()))
+            if self._history:
+                self._history.record(self.KIND, 'completed', item['name'], detail=(
+                    f"Folder → Google Drive: {len(files)} file{'' if len(files) == 1 else 's'} queued"
+                    + (f' · {skipped} of other types skipped' if skipped else '')))
+        except Exception as exc:
+            if self._stopping():
+                return
+            cancelled = self._cancelled.is_set()
+            reason = 'Cancelled by user' if cancelled else public_error(exc, 'Reading the PikPak folder failed')
+            with self._lock:
+                self._state.update(status='cancelled' if cancelled else 'failed', error=reason, finished_at=int(time.time()))
+            if not cancelled:
+                log_failure(_log, 'Reading a PikPak folder failed', exc, traceback=False)
+                if self._notifier:
+                    self._notifier.notify('failed', 'PikPak folder was not sent', f"{item['name']}: {reason}")
+            if self._history:
+                self._history.record(self.KIND, 'cancelled' if cancelled else 'failed', item['name'], detail=reason)
 
     def _submit(self, item: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -425,6 +533,9 @@ class PikPakPullRunner(ResumableRunner):
                                      detail='Cancelled by user' if cancelled else public_error(exc, type(exc).__name__, limit=200))
 
     def _download_one(self, item: dict[str, Any]) -> None:
+        if item.get('tree'):
+            self._queue_folder(item)
+            return
         if item.get('direct_gdrive'):
             self._direct_to_gdrive(item)
             return

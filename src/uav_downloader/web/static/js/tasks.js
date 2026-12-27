@@ -44,7 +44,7 @@ function renderTasks(d) {
     }
     if (lane.queued.length) {
       const ul = node("ul", undefined, "task-q");
-      lane.queued.forEach((q, i) => {
+      lane.queued.slice(0, 100).forEach((q, i) => { // a PikPak folder can queue 1,000 files
         const li = node("li");
         li.append(node("span", String(i + 1), "task-pos"));
         const nm = node("span", q.name + (q.detail ? " · " + q.detail : ""), "task-qname"); nm.title = q.name;
@@ -55,6 +55,7 @@ function renderTasks(d) {
         ul.append(li);
       });
       box.append(ul);
+      if (lane.queued.length > 100) box.append(node("p", "and " + (lane.queued.length - 100) + " more", "task-idle"));
     }
     frag.append(box);
   }

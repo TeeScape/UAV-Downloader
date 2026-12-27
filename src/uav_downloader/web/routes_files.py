@@ -137,6 +137,14 @@ def _pikpak_pull(req, data, ctx):
     req._send(202, {'task': task})
 
 
+def _pikpak_send_folder(req, data, ctx):
+    if not set(data) <= {'id', 'folder', 'export_folder'} or 'id' not in data or not all(isinstance(v, str) for v in data.values()):
+        raise ValueError('Expected id and optional folder and export_folder')
+    task = ctx.pikpak_runner.enqueue_folder(
+        data['id'], folder=data.get('folder', ''), export_folder=data.get('export_folder', ''))
+    req._send(202, {'task': task})
+
+
 POST_ROUTES = {
     '/api/files/ls': _files_ls,
     '/api/files/mkdir': _files_mkdir,
@@ -149,4 +157,5 @@ POST_ROUTES = {
     '/api/gdrive/folders': _gdrive_folders,
     '/api/pikpak/ls': _pikpak_ls,
     '/api/pikpak/pull': _pikpak_pull,
+    '/api/pikpak/send-folder': _pikpak_send_folder,
 }

@@ -3,7 +3,8 @@ function renderPikPakBanner() {
   const b = $("pp-banner"), t = ppTask || {status:"idle"};
   if (t.status === "running") {
     const qNote = t.queued ? " (+" + t.queued + " queued)" : "";
-    renderTaskBanner(b, (t.phase === "direct_gdrive" ? "PikPak → Google Drive: " : "Pulling from PikPak: ") + t.name + " — " + (t.percent || 0) + "% (" + fmtBytes(t.downloaded) + " / " + fmtBytes(t.size) + ")" + qNote, false, "pikpak");
+    if (t.phase === "folder") renderTaskBanner(b, "Reading PikPak folder: " + t.name + " — " + (t.found || 0) + " files found" + qNote, false, "pikpak");
+    else renderTaskBanner(b, (t.phase === "direct_gdrive" ? "PikPak → Google Drive: " : "Pulling from PikPak: ") + t.name + " — " + (t.percent || 0) + "% (" + fmtBytes(t.downloaded) + " / " + fmtBytes(t.size) + ")" + qNote, false, "pikpak");
   } else if (t.status === "completed") {
     const steps = [];
     if (t.convert_preset && t.convert_preset !== "none") steps.push("convert:" + t.convert_preset);
@@ -66,7 +67,10 @@ function renderPikPak() {
     if (item.kind === "folder") {
       const openBtn = node("button", "Open"); openBtn.type = "button";
       openBtn.onclick = () => { ppSelected.clear(); updatePpBatchBar(); ppPath.push({id: item.id, name: item.name}); loadPikPakFolder(item.id, "", false); };
-      right.append(openBtn);
+      const sendBtn = node("button", "→ Drive"); sendBtn.type = "button";
+      sendBtn.title = "Send every video and image in this folder, subfolders included, to Google Drive";
+      sendBtn.onclick = () => pikpakFolderDrive(item); guardBusy(sendBtn);
+      right.append(sendBtn, openBtn);
     } else {
       const pullBtn = node("button", "Pull & Run", "primary"); pullBtn.type = "button";
       pullBtn.onclick = async () => {
@@ -225,16 +229,27 @@ function chooseDriveFolder({title, what, okText, start, sub, subOn}) {
     open(start ? start.split("/").filter(p => p.trim()) : null);
   });
 }
-async function pikpakDirectDrive(ids) {
+async function pickDriveTarget(what, sub, subOn) {
   let last = "";
   try { last = localStorage.getItem(DRIVE_LAST) || ""; } catch (_) {}
+  const to = await chooseDriveFolder({title: "Send to Google Drive", okText: "Send here", what, start: $("pp-export-folder").value.trim() || last, sub, subOn});
+  if (to) { try { localStorage.setItem(DRIVE_LAST, to.folder); } catch (_) {} }
+  return to;
+}
+async function pikpakFolderDrive(item) {
+  const to = await pickDriveTarget("Every video and image in “" + item.name + "”, subfolders included", item.name.replace(/\//g, "_"), true);
+  if (!to) return;
+  try {
+    const res = await api("/api/pikpak/send-folder", {id: item.id, folder: to.sub, export_folder: to.folder});
+    ppTask = res.task || ppTask;
+    notice("PikPak → Drive: folder queued. You can close this page.", true);
+  } catch (e) { notice(e.message); }
+  renderPikPakBanner(); refreshPikPakStatus();
+}
+async function pikpakDirectDrive(ids) {
   const first = ppItems.find(i => i.id === ids[0]);
-  const to = await chooseDriveFolder({
-    title: "Send to Google Drive", okText: "Send here", what: ids.length === 1 && first ? first.name : ids.length + " files",
-    start: $("pp-export-folder").value.trim() || last, sub: ppHere(), subOn: ids.some(ppIsPhoto),
-  });
+  const to = await pickDriveTarget(ids.length === 1 && first ? first.name : ids.length + " files", ppHere(), ids.some(ppIsPhoto));
   if (!to) return false;
-  try { localStorage.setItem(DRIVE_LAST, to.folder); } catch (_) {}
   let ok = 0; const fails = [];
   for (const id of ids) {
     if (ids.length > 1 && $("pp-batch-count")) $("pp-batch-count").textContent = "Queueing " + (ok + fails.length + 1) + "/" + ids.length + "…";
