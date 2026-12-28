@@ -43,6 +43,8 @@ DISK_RECHECK_SECONDS = 60.0
 _VIDEO_CODE_RE = re.compile(r'(?<![a-z0-9])(fc2-ppv-\d{5,8}|[a-z]{2,8}-\d{2,6})(?![a-z0-9])', re.IGNORECASE)
 
 
+_XHAMSTER_RE = re.compile(r'https://(?:www\.)?xhamster\.com/', re.IGNORECASE)
+
 # Short outputs this app names itself: owning a clip is not owning the film.
 _CLIP_RE = re.compile(r'\.(trim|preview\d+s|clip\d+s-\d+s)(?=[._])', re.IGNORECASE)
 # MissAV and 123AV serve one video under many paths: /dm26/th/CODE, /en/CODE, /CODE.
@@ -58,6 +60,8 @@ def _norm_url(url: str) -> str:
         if host in MISSAV_VIDEO_HOSTS or host == '123av.com':
             path = _SITE_PREFIX_RE.sub('', path).lower()
             host = host if host == '123av.com' else 'missav'
+        elif host == 'xhamster.com':  # the ID alone names the video; the title in front can change
+            path = '/videos/' + path.rsplit('/', 1)[-1].rsplit('-', 1)[-1]
         q = f'?{p.query}' if p.query else ''
         return f'{p.scheme.lower()}://{host}{path}{q}'
     except Exception:
@@ -74,6 +78,8 @@ def video_key(text: str) -> tuple[str, bool] | None:
 
     Only ``CODE-uncensored…`` counts; the word is also common inside titles.
     """
+    if _XHAMSTER_RE.match(str(text or '')):
+        return None  # its addresses are titles: 'top-10' or 'part-12' there is no film code
     code = extract_video_code(text)
     return (code, f'{code}-uncensored' in str(text).lower()) if code else None
 
@@ -207,7 +213,8 @@ def validate_job(raw):
             'supjav.com', 'www.supjav.com',
             '123av.com', 'www.123av.com',
             'hanime1.me', 'www.hanime1.me',
-            'huangguoai.com', 'www.huangguoai.com')
+            'huangguoai.com', 'www.huangguoai.com',
+            'xhamster.com', 'www.xhamster.com')
     except (ValueError, TypeError):
         allowed = host_allowed = False
     if not is_rapidgator and (not allowed or not host_allowed):

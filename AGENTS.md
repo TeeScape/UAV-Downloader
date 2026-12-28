@@ -48,7 +48,7 @@ Full repository suite (as of 2026-12-22): **1,825 passed**, 6 skipped, 0 failure
 
 ## 4. Key Architecture Summary
 
-- **Site Adapters (`src/uav_downloader/sites/`):** `jabletv.py`, `missav.py`, `av123.py` (`123av.com` with `/stream?id=...` extraction & SSRF guard), `supjav.py`, `hanime1.py`, `huangguo.py`. Registered in `sites/__init__.py` (`FEATURED_SITE_CLASSES`) and allowlisted in `web/queue.py`.
+- **Site Adapters (`src/uav_downloader/sites/`):** `jabletv.py`, `missav.py`, `av123.py` (`123av.com` with `/stream?id=...` extraction & SSRF guard), `supjav.py`, `hanime1.py`, `huangguo.py`, `xhamster.py` (asks as an older Edge to get H.264/TS; Chrome is given AV1 in fMP4, which `base.py` cannot join). Registered in `sites/__init__.py` (`FEATURED_SITE_CLASSES`) and allowlisted in `web/queue.py`.
 - **Download Queue (`web/queue.py`):** Exponential-backoff Auto-Retry on failed downloads (`2m → 5m → 15m → 30m → 1h`, max 5, `UAV_AUTO_RETRY_DELAYS`), `Clear finished` preserves `failed`/`interrupted` jobs.
 - **AI Subtitles (`subtitles/engine.py`, `llm.py`, `web/library.py`):**
   - ASR engines: local `faster-whisper` (`large-v3-turbo`, `int8`, Silero VAD, JA hallucination filter) + **Groq Whisper API** (`whisper-large-v3-turbo` / `whisper-large-v3`, auto 15-min MP3 chunking, live ETA).

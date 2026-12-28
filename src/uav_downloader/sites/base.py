@@ -113,7 +113,8 @@ def _apply_filename_template(value, dirname, url, template):
         'MissAV' if 'missav' in host else
         'JableTV' if host in {'jable.tv', 'www.jable.tv', 'fs1.app'} else
         'SupJav' if 'supjav' in host else
-        'Hanime1' if 'hanime1' in host else host
+        'Hanime1' if 'hanime1' in host else
+        'xHamster' if host in {'xhamster.com', 'www.xhamster.com'} else host
     )
     rendered = normalized.format(title=title, code=code, site=site)
     return _sanitize_filename(re.sub(r'\s+', ' ', rendered).strip())
