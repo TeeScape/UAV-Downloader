@@ -2,6 +2,7 @@
 import io
 import os
 import stat
+import sys
 import threading
 import time
 
@@ -165,7 +166,11 @@ def export(tmp_path, monkeypatch):
     drive, tool, root = tmp_path / 'drive', tmp_path / 'rclone', tmp_path / 'dl'
     (root / 'Set').mkdir(parents=True)
     drive.mkdir()
+    lister = tmp_path / 'ls.py'
+    lister.write_text('import json, os, sys\n'
+                      'print(json.dumps([{"Name": e.name, "Size": e.stat().st_size} for e in os.scandir(sys.argv[1])]))')
     tool.write_text(f'''#!/bin/sh
+[ "$1" = lsjson ] && exec "{sys.executable}" "{lister}" "{drive}/${{2#gdrive:}}"
 [ "$1" = copy ] || exit 9
 read -r name
 dst="{drive}/${{3#gdrive:}}"

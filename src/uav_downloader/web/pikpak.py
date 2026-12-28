@@ -5,6 +5,7 @@ never touches credentials directly; relies on the logged-in `pikpak` binary.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,7 @@ from .runner_pause import ExportStep, ResumableRunner
 _log = get_logger('web.pikpak')
 
 ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+_EXT_RE = re.compile(r'\.[a-z0-9]{1,8}')
 TOKEN_RE = re.compile(r'^[A-Za-z0-9_.=-]{1,512}$')
 CLI_TIMEOUT_S = 60
 MAX_FOLDER_FILES = 1000  # each one is a queued task, saved for a restart
@@ -127,16 +129,20 @@ def get_info(file_id: str) -> dict[str, Any]:
 
 def sendable_name(name: str, mime: str, *, keep_name: bool) -> tuple[str, bool]:
     """(safe file name, is it a picture) of a video, audio or image file; ('', False) for others."""
-    safe = sanitize_segment(os.path.basename(name))
-    ext, own_ext = Path(safe).suffix.lower(), os.path.splitext(name)[1].lower()
+    raw = os.path.basename(name).strip()
+    safe, own_ext = sanitize_segment(raw), os.path.splitext(raw)[1].lower()
+    if not _EXT_RE.fullmatch(own_ext):
+        own_ext = ''
+    if len(raw) > 180:  # cut: keep the extension, and tell names apart that differ only at the end
+        mark = hashlib.sha256(raw.encode('utf-8', 'surrogatepass')).hexdigest()[:8]
+        safe = f"{safe[:160].rstrip(' .')}~{mark}{own_ext}"
+    ext = Path(safe).suffix.lower()
     if ext in VIDEO_EXTENSIONS:
         return safe, False
     if mime.startswith(('video/', 'audio/')):
-        return (safe if keep_name and ext else safe + '.mp4'), False
+        return (safe if keep_name and own_ext else safe + '.mp4'), False
     if own_ext not in PHOTO_EXTENSIONS:
         return '', False
-    if ext != own_ext:  # a very long name was cut
-        safe = safe[:170].rstrip(' .') + own_ext
     return safe, True
 
 

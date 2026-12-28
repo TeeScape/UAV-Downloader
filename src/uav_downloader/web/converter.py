@@ -155,8 +155,9 @@ def list_drive_folders(path: str = '') -> dict[str, Any]:
         raise ValueError(drive_hint(proc.stderr.decode('utf-8', 'replace').splitlines())
                          or 'Could not read the Google Drive folders. Try again.')
     # Two folders may share a name: the ID tells them apart, the date helps the reader to.
+    # The ID of a shortcut is "folder<tab>shortcut".
     out['folders'] = sorted(
-        ({'name': str(i['Name']), 'id': str(i.get('ID') or ''), 'modified': str(i.get('ModTime') or '')[:10]}
+        ({'name': str(i['Name']), 'id': str(i.get('ID') or '').split('\t')[0], 'modified': str(i.get('ModTime') or '')[:10]}
          for i in json.loads(proc.stdout or b'[]')), key=lambda f: (f['name'].casefold(), f['modified']))
     return out
 
@@ -713,6 +714,15 @@ def _upload_file_to_gdrive(
         if keep_existing and any('immutable' in line.lower() for line in tail):
             raise DriveFileExists
         raise ValueError(f'Google Drive upload failed: {drive_reason(tail, proc.returncode)}')
+    if keep_existing:
+        # rclone skips a listed name it cannot match (one with U+201B, its quote sign) and still
+        # ends well; the caller may delete the local file next, so look.
+        try:
+            there = drive_sizes(folder_path) or {}
+        except ValueError as exc:
+            raise ValueError(f'The upload could not be checked on Google Drive; send it again ({exc})') from None
+        if src.stat().st_size not in there.get(src.name, ()):
+            raise ValueError('Google Drive upload failed: the file did not arrive. If its name has unusual characters, rename it')
 
 
 class CloudExportRunner(ResumableRunner):
@@ -797,6 +807,8 @@ class CloudExportRunner(ResumableRunner):
 
         if dest in {'gdrive', 'both'}:
             drive_parts(remote_folder)
+        # Pull & Run hands the picked folder down its steps as text: the ID shows where it is from.
+        picked = picked or (str(remote_folder or '').startswith('{') and bool(split_target(remote_folder)[0]))
 
         rel_norm = target.relative_to(self.root).as_posix()
         item = {
@@ -942,9 +954,9 @@ class CloudExportRunner(ResumableRunner):
                         base_pct = int((done_ops / total_ops) * 100)
                         span_pct = max(1, int(100 / total_ops))
                         self._set_stage(f'gdrive:{fpath.name}', base_pct)
-                        # A picked folder may hold unrelated files, so no video there is replaced.
+                        # A chosen folder may hold unrelated files, so no video there is replaced.
                         # Subtitles are: sending a corrected one again is what they are sent for.
-                        keep = photo or (item['picked'] and fpath.suffix.lower() in VIDEO_EXTENSIONS)
+                        keep = photo or (bool(custom_folder) and fpath.suffix.lower() in VIDEO_EXTENSIONS)
                         try:
                             _upload_file_to_gdrive(
                                 fpath,

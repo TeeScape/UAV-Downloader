@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from .drive_target import drive_args, drive_parts
+from .drive_target import drive_args, drive_label
 from .errors import get_logger, log_failure
 from .library import VIDEO_EXTENSIONS
 from .queue import owned_key, video_key
@@ -68,7 +68,7 @@ class CloudIndex:
         """Drive path of the video this URL would download again, or ''."""
         key = video_key(url)
         with self._lock:
-            return '/'.join(drive_parts(self._keys.get(key, ''))) if key else ''
+            return drive_label(self._keys.get(key, '')) if key else ''
 
     def add(self, name: str) -> None:
         if Path(name).suffix.lower() not in VIDEO_EXTENSIONS:

@@ -41,6 +41,13 @@ def drive_parts(target: str) -> list[str]:
     return above + below
 
 
+def drive_label(target: str) -> str:
+    """A target as text to show. Never fails: names listed on Drive can be longer than ours."""
+    target = str(target or '')
+    found = _ID.match(target)
+    return '/'.join(p for p in target[found.end() if found else 0:].split('/') if p.strip())
+
+
 def drive_join(target: str, *names: str) -> str:
     """The target ``names`` further down."""
     folder_id, above, below = split_target(target)

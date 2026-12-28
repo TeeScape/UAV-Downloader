@@ -1,6 +1,7 @@
 """Drive folders addressed by ID, files that are there already, and what a failure means."""
 import io
 import json
+import shutil
 import time
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ import pytest
 from uav_downloader.web import converter, drive_target, pikpak, routes_library
 from uav_downloader.web.cloud_index import CloudIndex
 from uav_downloader.web.history import HistoryLog
+from uav_downloader.web.runner_pause import ExportStep
 from uav_downloader.web.task_store import TaskStore
 
 ID = '1AbcDEF_ghi-JKL234'
@@ -271,6 +273,77 @@ def test_the_choice_survives_a_restart_and_a_bad_folder_is_refused(export):
         _post(export, remote_folder='../x')
 
 
+@pytest.mark.parametrize('folder, dest, pikpak_folder', [
+    (T, 'both', 'converted'),  # picked on Drive: says nothing about PikPak
+    ('Mine', 'both', 'Mine'),  # typed: means both
+    ('Mine', 'pikpak', 'Mine'),
+])
+def test_pull_and_run_does_not_replace_a_video_in_the_chosen_folder(export, folder, dest, pikpak_folder):
+    export.taken, export.sizes = {'a.mp4'}, {'a.mp4': {999}}
+    ExportStep(export.runner, dest, folder)('Star/a.mp4')
+    assert export.done() and export.pikpak == [pikpak_folder + '/Star']
+    if dest == 'both':
+        assert [s[2] for s in export.sent] == [True] and export.runner.snapshot()['status'] == 'failed'
+
+
+def test_an_automatic_export_still_replaces_its_own_file(export):
+    ExportStep(export.runner, 'gdrive')('Star/a.mp4')
+    assert export.done() and [s[2] for s in export.sent] == [False, False]
+
+
+@pytest.mark.skipif(not shutil.which('rclone'), reason='needs rclone')
+@pytest.mark.parametrize('name', ['a.mp4', 'a\uff0fb [1]#.mp4', '; ไทย\uff1f.mp4'])
+def test_real_rclone_sends_every_name(tmp_path, monkeypatch, name):
+    monkeypatch.setattr(converter, 'rclone_bin', lambda: 'rclone')
+    monkeypatch.setenv('RCLONE_CONFIG_GDRIVE_TYPE', 'alias')
+    monkeypatch.setenv('RCLONE_CONFIG_GDRIVE_REMOTE', str(tmp_path / 'drive'))
+    (tmp_path / name).write_bytes(b'12345')
+    for _ in range(2):  # and again: it is there already
+        converter._upload_file_to_gdrive(tmp_path / name, 'New', keep_existing=True)
+    assert (tmp_path / 'drive/New' / name).read_bytes() == b'12345'
+    odd = tmp_path / 'a\u201bb.mp4'  # rclone skips this name without an error
+    odd.write_bytes(b'12345')
+    with pytest.raises(ValueError, match='did not arrive'):
+        converter._upload_file_to_gdrive(odd, 'New', keep_existing=True)
+
+
+@pytest.mark.parametrize('listing, message', [('[]', 'did not arrive'), ('[{"Name": "a.mp4", "Size": 2}]', 'did not arrive'),
+                                              (None, 'could not be checked')])
+def test_an_upload_that_did_not_arrive_keeps_the_local_file(tmp_path, monkeypatch, listing, message):
+    video = tmp_path / 'a.mp4'
+    video.write_bytes(b'12345')
+    tool = tmp_path / 'rclone'  # ends well without copying
+    tool.write_text('#!/bin/sh\n[ "$1" = lsjson ] || exit 0\n' + (f"echo '{listing}'\n" if listing else 'exit 1\n'))
+    tool.chmod(0o755)
+    monkeypatch.setattr(converter, 'rclone_bin', lambda: str(tool))
+    runner = converter.CloudExportRunner(tmp_path)
+    runner.enqueue('a.mp4', 'gdrive', remote_folder=T, delete_after_export=True)
+    assert _until(lambda: runner._worker_thread is None)
+    assert message in runner.snapshot()['error'] and video.exists()
+
+
+# --- names -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('ext, mime', [('.mkv', 'video/x-matroska'), ('.MP4', 'video/mp4'), ('.jpg', 'image/jpeg'), ('.mp3', 'audio/mpeg')])
+def test_long_names_keep_their_extension_and_stay_apart(ext, mime):
+    long = 'hhd800.com@SSIS-123 ' + 'あ' * 200
+    names = [pikpak.sendable_name(long + end + ext, mime, keep_name=True)[0] for end in 'AB']
+    assert len(set(names)) == 2 and all(n.endswith(ext.lower()) and len(n) <= 180 for n in names)
+    assert names[0] == pikpak.sendable_name(long + 'A' + ext, mime, keep_name=True)[0]  # sent again: the same
+
+
+def test_other_names_are_unchanged():
+    name = pikpak.sendable_name
+    assert name('SSIS-1 vol.2.mp4', 'video/mp4', keep_name=True) == ('SSIS-1 vol.2.mp4', False)
+    assert name('a.mp3', 'audio/mpeg', keep_name=True)[0] == 'a.mp3'
+    assert name('SSIS-1 vol.2 the end', 'video/mp4', keep_name=True)[0] == 'SSIS-1 vol.2 the end.mp4'
+
+
+def test_a_shortcut_is_listed_as_the_folder_it_points_to(monkeypatch):
+    _run(monkeypatch, [{'Name': 'Shared', 'ID': ID + '\t1shortcut-ID', 'ModTime': ''}])
+    assert converter.list_drive_folders('/')['folders'][0]['id'] == ID
+
+
 # --- "already on Drive" warning ----------------------------------------------------------------
 
 def test_the_index_follows_the_id(tmp_path):
@@ -290,3 +363,9 @@ def test_the_index_follows_the_id(tmp_path):
     assert index.refresh()
     assert index.find('https://missav.ws/en/ssis-001') == 'Movies/Program/SSIS-001.mp4'
     assert index.find('https://missav.ws/en/abw-297') == ''
+
+
+def test_a_very_long_name_on_drive_does_not_block_adding(tmp_path):
+    index = CloudIndex(tmp_path, autostart=False)
+    index.add('converted/SSIS-123 ' + 'a' * 260 + '.mp4')
+    assert index.find('https://missav.ws/en/ssis-123').startswith('converted/SSIS-123')
