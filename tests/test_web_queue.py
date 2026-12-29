@@ -52,7 +52,7 @@ def wait_for(predicate):
     'https://jable.tv.evil.invalid/videos/test-123/',
     'https://user:pass@jable.tv/videos/test-123/',
     'https://jable.tv:8443/videos/test-123/', 'file:///etc/passwd',
-    'https://127.0.0.1/', 'https://jable.tv/videos/test-123/#secret',
+    'https://127.0.0.1/',
     'https://jable.tv/videos/../../escape/',
     'https://jable.tv/videos/%2e%2e/escape/',
     'https://jable.tv/videos/a%2fb/',
@@ -60,8 +60,6 @@ def wait_for(predicate):
     'https://supjav.com/a/../462685.html',
     'https://missav.ai/ja/../test-123',
     'https://hanime1.me/a/../watch?v=12345',
-    'https://jable.tv/videos/test-123/?token=private',
-    'https://hanime1.me/watch?v=12345&token=private',
 ])
 def test_reject_unsafe_queue_urls(url):
     with pytest.raises(ValueError):

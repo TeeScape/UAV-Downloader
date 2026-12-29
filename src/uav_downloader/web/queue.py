@@ -10,7 +10,7 @@ import re
 import shutil
 import threading
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 import uuid
 
 from uav_downloader import sites
@@ -179,6 +179,33 @@ _AUTO_MUX_MODES = frozenset({'none', 'softsub', 'hardsub'})
 _AUTO_EXPORT_DESTS = frozenset({'none', 'gdrive', 'pikpak', 'both'})
 
 
+# Language addresses (th.xhamster.com) and the site's other names serve the same videos by the same ID.
+_XHAMSTER_HOST_RE = re.compile(r'(?:[a-z]{2,3}\.)?xhamster(?:\d{0,2}\.com|\.desi)')
+
+
+def clean_video_url(url: str) -> str:
+    """The address without what a browser or a share button adds to it (?utm_…, #t=…).
+
+    Hanime1 names its videos with ?v=, which stays. Huangguo is left alone: ?ep=2 there means
+    another episode, so dropping it could download the wrong one. Anything else odd about the
+    address is left for validate_job to refuse.
+    """
+    try:
+        p = urlsplit(url)
+        host = p.hostname or ''
+        if host in {'huangguoai.com', 'www.huangguoai.com'}:
+            return url
+        netloc, query = p.netloc, ''
+        if host in {'hanime1.me', 'www.hanime1.me'}:
+            ids = parse_qs(p.query, keep_blank_values=True).get('v', [])
+            query = f'v={ids[0]}' if len(ids) == 1 and re.fullmatch(r'[0-9]+', ids[0]) else p.query
+        elif netloc.lower() == host and _XHAMSTER_HOST_RE.fullmatch(host):  # no port or user name
+            netloc = 'xhamster.com'
+        return urlunsplit((p.scheme, netloc, p.path, query, ''))
+    except ValueError:
+        return url
+
+
 def validate_job(raw):
     allowed = {
         'url', 'resolution', 'max_workers', 'speed_limit_mib', 'organize_by_actress',
@@ -192,6 +219,8 @@ def validate_job(raw):
         raise ValueError('Invalid URL')
     from . import rapidgator as _rg
     is_rapidgator = _rg.file_id_from_url(url) is not None
+    if not is_rapidgator:
+        url = clean_video_url(url)
     try:
         parsed = urlsplit(url)
         canonical = (not any(piece in {'.', '..'} for piece in parsed.path.split('/'))
@@ -486,7 +515,15 @@ class QueueManager:
     def add_checked(self, batch, *, skip_duplicates: bool = True, allow_cloud: bool = False):
         if not isinstance(batch, list) or not 1 <= len(batch) <= 100:
             raise ValueError('Provide 1 to 100 jobs')
-        validated = [validate_job(raw) for raw in batch]
+        validated = []
+        for raw in batch:
+            try:
+                validated.append(validate_job(raw))
+            except ValueError as exc:
+                if len(batch) == 1 or not isinstance(raw, dict) or not isinstance(raw.get('url'), str):
+                    raise
+                # One bad line stops the whole list: say which one.
+                raise ValueError(f"{exc}: {raw['url'][:200]}") from None
         url_to_rel, key_to_rel = _scan_existing_videos(self.root) if skip_duplicates else ({}, {})
         with self._condition:
             existing_jobs: dict[str, str] = {}

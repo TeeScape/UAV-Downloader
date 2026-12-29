@@ -49,13 +49,13 @@ def site(monkeypatch, tmp_path):
 def test_video_addresses_are_accepted(url, identity):
     assert sites.validate_url(url) is xhamster.SiteXHamster
     assert xhamster.SiteXHamster.validate_url(url) == identity
-    assert validate_job({'url': url})['url'] == url
+    assert validate_job({'url': url})['url'] == url.replace('www.', '')
 
 
 @pytest.mark.parametrize('url', [
     'http://xhamster.com/videos/a-xhAb0Cd', 'https://xhamster.com/channels/av-jiali',
     'https://xhamster.com/videos/', 'https://evilxhamster.com/videos/a-xhAb0Cd',
-    'https://xhamster.com.evil.test/videos/a-xhAb0Cd', URL + '?x=1', URL + '/../x',
+    'https://xhamster.com.evil.test/videos/a-xhAb0Cd', URL + '/../x',
 ])
 def test_other_addresses_are_refused(url):
     with pytest.raises(ValueError):
