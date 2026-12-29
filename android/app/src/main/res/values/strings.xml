@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name" translatable="false">UAV Downloader</string>
+  <string name="share_label">Add to UAV Downloader</string>
+  <string name="share_added">Link added. Check the options, then tap Add to queue.</string>
+  <string name="share_dup">This link is already in the box.</string>
+  <string name="share_none">No link found in what was shared.</string>
+  <string name="err_offline_title">Cannot connect</string>
+  <string name="err_offline_body">Check your internet connection, then try again.</string>
+  <string name="err_http_title">Server problem</string>
+  <string name="err_http_body">The server answered with code %1$d. Try again in a moment.</string>
+  <string name="err_crash_title">The page stopped</string>
+  <string name="err_crash_body">The page stopped twice in a row, possibly because memory ran out.</string>
+  <string name="err_retry">Try again</string>
+  <string name="dl_started">Downloading to Download/UAV: %1$s</string>
+  <string name="dl_saved">Saved in Download/UAV: %1$s</string>
+  <string name="dl_failed">Could not download the file.</string>
+  <string name="no_app_for_link">No app can open this link.</string>
+  <string name="no_file_picker">No app can pick files.</string>
+</resources>

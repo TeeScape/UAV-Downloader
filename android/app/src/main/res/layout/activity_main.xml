@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+  <FrameLayout
+      android:id="@+id/web_holder"
+      android:layout_width="match_parent"
+      android:layout_height="match_parent" />
+
+  <ProgressBar
+      android:id="@+id/progress"
+      style="@android:style/Widget.ProgressBar.Horizontal"
+      android:layout_width="match_parent"
+      android:layout_height="2dp"
+      android:max="100"
+      android:progressDrawable="@drawable/progress_line"
+      android:visibility="gone" />
+
+  <ScrollView
+      android:id="@+id/error_panel"
+      android:layout_width="match_parent"
+      android:layout_height="match_parent"
+      android:background="@color/frame"
+      android:fillViewport="true"
+      android:visibility="gone">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+      <LinearLayout
+          android:id="@+id/error_card"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:background="@drawable/card_bg"
+          android:orientation="vertical"
+          android:padding="24dp">
+
+        <ImageView
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_cloud_off"
+            android:tint="@color/text_2" />
+
+        <TextView
+            android:id="@+id/error_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:textColor="@color/text"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/error_body"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:textColor="@color/text_2"
+            android:textSize="16sp" />
+
+        <Button
+            android:id="@+id/error_retry"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="24dp"
+            android:background="@drawable/btn_primary"
+            android:stateListAnimator="@null"
+            android:text="@string/err_retry"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp" />
+      </LinearLayout>
+    </LinearLayout>
+  </ScrollView>
+</FrameLayout>

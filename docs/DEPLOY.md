@@ -22,6 +22,7 @@ First run `scripts/verify.sh` (add `--full` for the whole suite), and do the job
 rsync -az --delete \
   --exclude '.venv/' \
   --exclude '.git/' \
+  --exclude 'android/' \
   --exclude 'download/' \
   --exclude 'downloads/' \
   --exclude 'state/' \
