@@ -21,7 +21,7 @@ class AdminContext:
     glossary_store: object
 
 
-_TASK_ACTIONS = ('remove', 'move', 'clear', 'stop', 'pause', 'resume')
+_TASK_ACTIONS = ('remove', 'retry', 'move', 'clear', 'stop', 'pause', 'resume')
 
 
 def _tasks_action(req, data, ctx):
@@ -31,8 +31,8 @@ def _tasks_action(req, data, ctx):
     if act not in _TASK_ACTIONS:
         raise ValueError('Unknown task action')
     board = ctx.task_board
-    if act == 'remove':
-        result = board.remove(kind, str(data.get('id') or ''))
+    if act in ('remove', 'retry'):
+        result = getattr(board, act)(kind, str(data.get('id') or ''))
     elif act == 'move':
         result = board.move(kind, str(data.get('id') or ''), str(data.get('where') or ''))
     else:

@@ -106,13 +106,13 @@ class ResumableRunner(PausableRunner):
     @staticmethod
     def _job_key(job: dict) -> str:
         # Without the parts that change while a job runs.
-        return json.dumps({k: v for k, v in job.items() if k not in ('partial', 'export')}, sort_keys=True, ensure_ascii=False)
+        return json.dumps({k: v for k, v in job.items() if k not in ('partial', 'export', 'tries', 'retry_at', 'sent', 'error')}, sort_keys=True, ensure_ascii=False)
 
     def _persist_locked(self) -> None:
         if self._task_store is None or self._closing.is_set():
             return
         jobs = []
-        for item in ([self._current] if self._current is not None else []) + self._queue:
+        for item in ([self._current] if self._current is not None else []) + self._queue + getattr(self, '_waiting', []):
             job = self._save_item(item)
             if job is None:
                 continue

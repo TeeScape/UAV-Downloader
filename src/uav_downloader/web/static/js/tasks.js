@@ -16,11 +16,12 @@ function renderTasks(d) {
   const frag = document.createDocumentFragment();
   const idleLanes = [];
   for (const lane of d.lanes || []) {
-    if (!lane.running && !lane.queued.length && !lane.paused) { idleLanes.push(lane); continue; }
+    const waiting = lane.waiting || [];
+    if (!lane.running && !lane.queued.length && !waiting.length && !lane.paused) { idleLanes.push(lane); continue; }
     const box = node("article", undefined, "task-lane");
     const head = node("div", undefined, "task-lane-head");
     head.append(taskIcon(lane.kind));
-    const title = node("strong", lane.label + (lane.queued.length ? " · " + lane.queued.length + " queued" : ""));
+    const title = node("strong", lane.label + (lane.queued.length ? " · " + lane.queued.length + " queued" : "") + (waiting.length ? " · " + waiting.length + " to retry" : ""));
     if (lane.paused) title.append(node("span", "Paused", "task-paused"));
     head.append(title);
     const acts = node("div", undefined, "actions");
@@ -36,7 +37,7 @@ function renderTasks(d) {
       run.append(node("span", [r.detail, r.stage, r.percent + "%", r.eta ? "ETA ~" + r.eta : ""].filter(Boolean).join(" · "), "meta"));
       const bar = node("div", undefined, "task-bar"), fill = node("span", undefined, "w" + Math.max(0, Math.min(100, Math.round((r.percent || 0) / 5) * 5)));
       bar.append(fill); run.append(bar); box.append(run);
-    } else if (!lane.queued.length) {
+    } else if (!lane.queued.length && (lane.paused || !waiting.length)) {
       const l = lane.last;
       box.append(node("p", (lane.paused ? "Paused · " : "") + (l ? "Idle · last " + l.status + ": " + l.name + (l.error ? " — " + l.error : "") : "Idle"), "task-idle"));
     } else if (lane.paused && !lane.running) {
@@ -56,6 +57,18 @@ function renderTasks(d) {
       });
       box.append(ul);
       if (lane.queued.length > 100) box.append(node("p", "and " + (lane.queued.length - 100) + " more", "task-idle"));
+    }
+    if (waiting.length) {
+      const ul = node("ul", undefined, "task-q task-retry");
+      for (const w of waiting) {
+        const li = node("li"), text = node("div", undefined, "task-retry-text"), name = node("span", w.name + (w.detail ? " · " + w.detail : ""), "task-qname");
+        name.title = w.name;
+        text.append(name, node("span", "Upload failed, next try " + fmtTime(w.retry_at) + (w.error ? " — " + w.error : ""), "task-idle"));
+        li.append(text, taskBtn("Retry now", "Try this upload again now", () => taskAction({kind: lane.kind, action: "retry", id: w.id})),
+          taskBtn("Remove", "Do not try again; the file stays on the server", () => taskAction({kind: lane.kind, action: "remove", id: w.id}), "danger"));
+        ul.append(li);
+      }
+      box.append(ul);
     }
     frag.append(box);
   }

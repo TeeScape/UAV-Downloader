@@ -314,6 +314,8 @@ mark{padding:0 2px;border-radius:3px;background:var(--warn-bg);color:inherit}
 .task-q button{background:transparent}.task-q button:hover{background:var(--fill)}
 .task-pos{flex:none;width:22px;color:var(--ink-2);font-variant-numeric:tabular-nums}
 .task-qname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.task-retry li{flex-wrap:wrap;padding:6px 0}
+.task-retry-text{display:grid;flex:1 1 260px;min-width:0}
 .task-idle-list li{display:flex;flex-wrap:wrap;gap:2px 12px}
 .task-idle-list .meta{overflow-wrap:anywhere;min-width:0}
 .task-idle-name{min-width:120px}

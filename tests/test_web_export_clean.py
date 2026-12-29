@@ -69,6 +69,7 @@ def test_clean_keeps_a_file_another_task_needs(tmp_path, monkeypatch):
 
 
 def test_failed_upload_keeps_local_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(converter.CloudExportRunner, 'RETRY_DELAYS', ())
     left, state, _ = _export(tmp_path, monkeypatch, fail=True)
     assert left == ['a.mp4', 'a.th.srt'] and state['status'] == 'failed'
 

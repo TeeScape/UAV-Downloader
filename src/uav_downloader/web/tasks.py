@@ -94,6 +94,8 @@ class TaskBoard:
                 paused = bool(getattr(r, '_paused', False))
                 state = dict(r._state)
                 queued = [{'id': format(id(it), 'x'), **describe(kind, it)} for it in r._queue]
+                waiting = [{'id': format(id(it), 'x'), **describe(kind, it), 'retry_at': int(it['retry_at']),
+                            'error': str(it['error'])[:200]} for it in getattr(r, '_waiting', ())]
             running = None
             if state.get('status') == 'running':
                 running = {
@@ -107,7 +109,7 @@ class TaskBoard:
             if state.get('status') in ('completed', 'failed', 'cancelled'):
                 last = {'status': state['status'], 'name': str(state.get('path') or state.get('name') or ''),
                         'error': str(state.get('error') or '')[:200]}
-            lanes.append({'kind': kind, 'label': LABELS[kind], 'running': running, 'queued': queued, 'last': last,
+            lanes.append({'kind': kind, 'label': LABELS[kind], 'running': running, 'queued': queued, 'waiting': waiting, 'last': last,
                           'paused': paused, 'can_pause': callable(getattr(r, 'pause', None))})
         return {'lanes': lanes, 'total_running': sum(1 for l in lanes if l['running']),
                 'total_queued': sum(len(l['queued']) for l in lanes)}
@@ -117,7 +119,7 @@ class TaskBoard:
         for lane in self.snapshot()['lanes']:
             if lane['kind'] == ignore:
                 continue
-            if any(t['name'] == rel_path for t in [lane['running'], *lane['queued']] if t):
+            if any(t['name'] == rel_path for t in [lane['running'], *lane['queued'], *lane['waiting']] if t):
                 return True
         return False
 
@@ -128,6 +130,20 @@ class TaskBoard:
         raise ValueError('Task already started or no longer queued')
 
     @staticmethod
+    def _waiting(r, item_id: str):
+        """The failed upload that waits for its next try, or None."""
+        return next((it for it in getattr(r, '_waiting', ()) if format(id(it), 'x') == item_id), None)
+
+    def retry(self, kind: str, item_id: str) -> dict:
+        r = self._runner(kind)
+        with r._lock:
+            item = self._waiting(r, item_id)
+            if item is None:
+                raise ValueError('Task already started or no longer waiting')
+            r.retry_now(item)
+        return self.snapshot()
+
+    @staticmethod
     def _persist(r) -> None:
         fn = getattr(r, '_persist_locked', None)
         if callable(fn):
@@ -136,7 +152,11 @@ class TaskBoard:
     def remove(self, kind: str, item_id: str) -> dict:
         r = self._runner(kind)
         with r._lock:
-            r._queue.pop(self._find(r, item_id))
+            again = self._waiting(r, item_id)
+            if again is not None:
+                r._waiting.remove(again)
+            else:
+                r._queue.pop(self._find(r, item_id))
             self._persist(r)
         return self.snapshot()
 
@@ -156,6 +176,8 @@ class TaskBoard:
         r = self._runner(kind)
         with r._lock:
             r._queue.clear()
+            if getattr(r, '_waiting', None):
+                r._waiting.clear()
             self._persist(r)
         return self.snapshot()
 

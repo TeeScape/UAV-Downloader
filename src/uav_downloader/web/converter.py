@@ -21,7 +21,7 @@ from .library import (
     IMAGE_EXTENSIONS, PHOTO_EXTENSIONS, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, fit_stem, output_path, resolve_safe_path, sanitize_segment,
 )
 from .drive_target import (
-    DriveFileExists, drive_args, drive_hint, drive_join, drive_parts, is_picked, drive_reason, split_target,
+    DriveFileExists, drive_args, drive_hint, drive_join, drive_parts, is_picked, drive_reason, split_target, worth_retry,
 )
 from .errors import get_logger, log_failure, public_error
 from .photo_batch import PhotoBatch
@@ -729,15 +729,20 @@ class CloudExportRunner(ResumableRunner):
     """Single-worker queued background uploader to PikPak and/or Google Drive.
 
     After a restart rclone skips a file that already arrived, so a repeat is cheap.
+    A failed upload waits in `_waiting` and is tried again after each of RETRY_DELAYS; only
+    the last failure is reported. Images are not: they are sent and reported as a batch.
     """
 
     KIND = 'export'
+    RETRY_DELAYS: tuple[float, ...] = (300.0, 1800.0, 7200.0)
 
     def __init__(self, root: Path, *, notifier=None, history=None, task_store=None):
         self.root = Path(root).resolve()
         self._notifier = notifier
         self._history = history
         self._photos = PhotoBatch(self.KIND, notifier, history)
+        self._waiting: list[dict[str, Any]] = []
+        self._retry_timer: threading.Timer | None = None
         self._init_resume(task_store)
         # rel_path -> bool: another task still needs the local file, so auto-clean keeps it.
         self.in_use: Callable[[str], bool] = lambda rel_path: False
@@ -752,12 +757,14 @@ class CloudExportRunner(ResumableRunner):
 
     def _save_item(self, item: dict[str, Any]) -> dict[str, Any]:
         return {'path': item['rel_path'], **{key: item[key] for key in (
-            'dest', 'remote_folder', 'include_subtitles', 'delete_after_export', 'also_delete', 'picked', 'flat')}}
+            'dest', 'remote_folder', 'include_subtitles', 'delete_after_export', 'also_delete', 'picked', 'flat')},
+                **({key: item[key] for key in ('tries', 'retry_at', 'sent', 'error')} if item['tries'] else {})}
 
     def _restore_item(self, saved: dict[str, Any]) -> None:
         self.enqueue(saved['path'], saved['dest'], remote_folder=saved['remote_folder'],
                      include_subtitles=saved['include_subtitles'], delete_after_export=saved['delete_after_export'],
-                     also_delete=saved.get('also_delete', ''), picked=saved.get('picked', False), flat=saved.get('flat', False))
+                     also_delete=saved.get('also_delete', ''), picked=saved.get('picked', False), flat=saved.get('flat', False),
+                     _again={key: saved[key] for key in ('tries', 'retry_at', 'sent', 'error')} if saved.get('tries') else None)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -768,6 +775,7 @@ class CloudExportRunner(ResumableRunner):
     def cancel(self) -> dict[str, Any]:
         with self._lock:
             self._queue.clear()
+            self._waiting.clear()
             self._cancelled.set()
             self._current = None  # a cancelled task must not come back after a restart
             self._persist_locked()
@@ -781,6 +789,53 @@ class CloudExportRunner(ResumableRunner):
                 pass
         return self.snapshot()
 
+    def _arm_locked(self) -> None:
+        """Wake up when the next waiting upload is due."""
+        if self._retry_timer is not None:
+            self._retry_timer.cancel()
+            self._retry_timer = None
+        if self._waiting and not self._closing.is_set():
+            wait = max(0.0, min(i['retry_at'] for i in self._waiting) - time.time())
+            self._retry_timer = threading.Timer(wait, self._retry_due)
+            self._retry_timer.daemon = True
+            self._retry_timer.start()
+
+    def _retry_due(self) -> None:
+        with self._lock:
+            if self._closing.is_set():
+                return
+            now = time.time()
+            due = [i for i in self._waiting if i['retry_at'] <= now]
+            self._waiting = [i for i in self._waiting if i['retry_at'] > now]
+            for item in due:
+                item['retry_at'] = 0.0
+                if self._state.get('status') == 'running' or self._paused or self._worker_busy_locked():
+                    self._queue.append(item)
+                else:
+                    self._start_locked(item)
+            self._persist_locked()
+            self._arm_locked()
+
+    def retry_now(self, item: dict[str, Any]) -> None:
+        with self._lock:
+            item['retry_at'] = 0.0
+        self._retry_due()
+
+    def _wait_for_retry(self, item: dict[str, Any], exc: Exception, reason: str) -> bool:
+        """Put a failed upload aside to be tried again; False when it is over."""
+        if item['tries'] >= len(self.RETRY_DELAYS) or not worth_retry(exc) or not item['target'].is_file():
+            return False
+        with self._lock:
+            delay = self.RETRY_DELAYS[item['tries']]
+            item.update(tries=item['tries'] + 1, retry_at=time.time() + delay, error=reason)
+            self._waiting.append(item)
+            self._state.update({
+                'status': 'failed', 'finished_at': int(time.time()),
+                'error': f'{reason} — trying again in {max(1, round(delay / 60))} min',
+            })
+            self._arm_locked()
+        return True
+
     def enqueue(
         self,
         rel_path: str,
@@ -792,6 +847,7 @@ class CloudExportRunner(ResumableRunner):
         also_delete: str = '',  # the video this one was made from: deleted with it
         picked: bool = False,  # remote_folder was chosen on Drive for this file: see _run_one
         flat: bool = False,  # straight into remote_folder, not into the file's own subfolder
+        _again: dict[str, Any] | None = None,  # a saved upload that failed before
     ) -> dict[str, Any]:
         from . import pikpak as pikpak_mod
         dest = str(dest or '').strip().lower()
@@ -821,8 +877,20 @@ class CloudExportRunner(ResumableRunner):
             'also_delete': str(also_delete or ''),
             'picked': bool(picked),
             'flat': bool(flat),
+            # Failed tries so far, when to try again, and what PikPak has: a repeat there makes a copy.
+            'tries': 0, 'retry_at': 0.0, 'sent': [], 'error': '',
+            **(_again or {}),
         }
         with self._lock:
+            if item['retry_at'] > time.time():
+                self._waiting.append(item)
+                self._arm_locked()
+                self._persist_locked()
+                return self.snapshot()
+            # Sent again by hand: that takes the place of the waiting try.
+            for old in [i for i in self._waiting if all(i[k] == item[k] for k in ('rel_path', 'dest', 'remote_folder', 'flat'))]:
+                self._waiting.remove(old)
+                item['sent'] = old['sent']
             if self._state.get('status') == 'running' or self._paused or self._worker_busy_locked():
                 self._queue.append(item)
                 self._persist_locked()
@@ -892,7 +960,7 @@ class CloudExportRunner(ResumableRunner):
     def _delete_intermediate(self, rel_path: str) -> None:
         """Delete the video the exported one was made from, with its subtitles, unless something needs it."""
         with self._lock:
-            queued = any(i['rel_path'] == rel_path for i in self._queue)
+            queued = any(i['rel_path'] == rel_path for i in self._queue + self._waiting)
         if queued or self.in_use(rel_path):
             return
         try:
@@ -944,7 +1012,9 @@ class CloudExportRunner(ResumableRunner):
                         if self._cancelled.is_set():
                             raise ValueError('Cancelled by user')
                         self._set_stage(f'pikpak:{fpath.name}', int((done_ops / total_ops) * 100))
-                        _upload_file_to_pikpak(fpath, parent_id, on_proc=_set_proc)
+                        if fpath.name not in item['sent']:
+                            _upload_file_to_pikpak(fpath, parent_id, on_proc=_set_proc)
+                            item['sent'] = [*item['sent'], fpath.name]
                         done_ops += 1
                     uploaded_to.append(f'PikPak:/{folder_path}')
                 elif provider == 'gdrive':
@@ -1035,6 +1105,9 @@ class CloudExportRunner(ResumableRunner):
             if self._stopping():
                 return
             cancelled = self._cancelled.is_set()
+            if not cancelled and not photo and self._wait_for_retry(item, exc, public_error(exc, 'Cloud export failed')):
+                log_failure(_log, 'Cloud Export failed, trying again later', exc, traceback=False)
+                return
             with self._lock:
                 self._state.update({
                     'status': 'cancelled' if cancelled else 'failed',

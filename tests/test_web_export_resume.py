@@ -89,12 +89,90 @@ def test_restart_during_an_upload_resumes_everything(rig):
     assert any('GDrive:Mine' in row['detail'] for row in rig.history.list())
 
 
-def test_real_failure_is_logged_and_not_repeated(rig):
+def _again(rig, monkeypatch, *delays):
+    monkeypatch.setattr(converter.CloudExportRunner, 'RETRY_DELAYS', delays)
     rig.up.fail = True
     rig.up.go.set()
-    rig.runner().enqueue('a.mp4', 'gdrive')
+    return rig.runner()
+
+
+def test_a_failed_upload_is_tried_again_and_only_the_last_failure_is_logged(rig, monkeypatch):
+    r = _again(rig, monkeypatch, 0.05, 0.05)
+    r.enqueue('a.mp4', 'gdrive')
     _wait(lambda: rig.history.count() == 1 and rig.saved() == [])
-    assert rig.history.list()[0]['status'] == 'failed'
+    assert rig.up.names == ['a.mp4'] * 3 and rig.history.list()[0]['status'] == 'failed' and r._waiting == []
+
+
+def test_a_retry_that_works_finishes_as_usual(rig, monkeypatch):
+    r = _again(rig, monkeypatch, 60)
+    r.enqueue('a.mp4', 'gdrive', delete_after_export=True)
+    _wait(lambda: r._waiting and not r._worker_busy_locked())
+    assert (rig.root / 'a.mp4').is_file() and rig.history.count() == 0
+    assert 'trying again in 1 min' in r.snapshot()['error']
+    board = TaskBoard({'export': r})
+    lane = board.snapshot()['lanes'][0]
+    assert lane['waiting'][0]['name'] == 'a.mp4' and 'exit code 143' in lane['waiting'][0]['error']
+    assert board.uses('a.mp4') and not board.uses('a.mp4', ignore='export')
+    rig.up.fail = False
+    board.retry('export', lane['waiting'][0]['id'])
+    _wait(lambda: rig.history.count() == 1 and rig.saved() == [])
+    assert rig.history.list()[0]['status'] == 'completed' and not (rig.root / 'a.mp4').exists()
+    with pytest.raises(ValueError):
+        board.retry('export', lane['waiting'][0]['id'])
+
+
+def test_a_waiting_retry_survives_a_restart_and_does_not_block_others(rig, monkeypatch):
+    r = _again(rig, monkeypatch, 60)
+    r.enqueue('a.mp4', 'gdrive', remote_folder='Mine')
+    _wait(lambda: r._waiting and not r._worker_busy_locked())
+    due = r._waiting[0]['retry_at']
+    r.close()
+    rig.up.fail, rig.up.names = False, []
+    second = rig.runner()
+    second.restore()
+    assert rig.up.names == [] and rig.saved() == ['a.mp4']
+    assert (second._waiting[0]['retry_at'], second._waiting[0]['tries']) == (due, 1)
+    second.enqueue('b.mp4', 'gdrive')
+    _wait(lambda: rig.saved() == ['a.mp4'] and rig.up.names == ['b.mp4'])
+    _wait(lambda: not second._worker_busy_locked())
+    second.enqueue('a.mp4', 'gdrive', remote_folder='Mine')  # by hand: replaces the waiting try
+    _wait(lambda: rig.saved() == [])
+    assert rig.up.names == ['b.mp4', 'a.mp4'] and second._waiting == []
+
+
+@pytest.mark.parametrize('how', ['remove', 'clear', 'stop'])
+def test_a_waiting_retry_can_be_dropped(rig, monkeypatch, how):
+    r = _again(rig, monkeypatch, 60)
+    r.enqueue('a.mp4', 'gdrive')
+    _wait(lambda: r._waiting and not r._worker_busy_locked())
+    board = TaskBoard({'export': r})
+    board.remove('export', board.snapshot()['lanes'][0]['waiting'][0]['id']) if how == 'remove' else getattr(board, how)('export')
+    assert r._waiting == [] and rig.saved() == [] and (rig.root / 'a.mp4').is_file()
+
+
+@pytest.mark.parametrize('text', [
+    'Google Drive is no longer connected. Reconnect it on the server', 'Google Drive is full or over its quota.',
+    'This Google Drive folder is no longer there. Choose the folder again'])
+def test_a_failure_that_needs_a_person_is_reported_at_once(rig, monkeypatch, text):
+    r = _again(rig, monkeypatch, 60)
+
+    def refuse(*_a, **_k):
+        raise ValueError('Google Drive upload failed: ' + text)
+    monkeypatch.setattr(converter, '_upload_file_to_gdrive', refuse)
+    r.enqueue('a.mp4', 'gdrive')
+    _wait(lambda: rig.history.count() == 1)
+    assert r._waiting == []
+
+
+def test_a_retry_to_both_clouds_does_not_upload_to_pikpak_twice(rig, monkeypatch):
+    from uav_downloader.web import pikpak
+    r, sent = _again(rig, monkeypatch, 0.05), []
+    monkeypatch.setattr(pikpak, 'available', lambda: True)
+    monkeypatch.setattr(converter, 'ensure_pikpak_folder', lambda _p: 'id')
+    monkeypatch.setattr(converter, '_upload_file_to_pikpak', lambda f, *_a, **_k: sent.append(f.name))
+    r.enqueue('a.mp4', 'both')
+    _wait(lambda: rig.history.count() == 1)
+    assert sent == ['a.mp4'] and rig.up.names == ['a.mp4'] * 2
 
 
 def test_cancel_and_queue_edits_are_saved(rig):
