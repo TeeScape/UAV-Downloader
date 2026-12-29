@@ -18,6 +18,7 @@ from urllib.parse import urljoin, urlsplit
 
 from uav_downloader.core.video_identity import MISSAV_VIDEO_HOSTS
 
+from .drive_target import picked_target
 from .queue import _AUTO_EXPORT_DESTS as EXPORT_DESTS, QUALITIES, validate_job
 
 INTERVALS_H = (6, 12, 24)
@@ -199,7 +200,11 @@ class WatchManager:
     def _load_export(raw: dict) -> dict:
         dest = raw.get('auto_export')
         dest = dest if isinstance(dest, str) and dest in EXPORT_DESTS else 'none'
-        return {'auto_export': dest,
+        try:
+            folder = picked_target(raw.get('export_folder', ''), dest)
+        except ValueError:
+            folder = ''
+        return {'auto_export': dest, 'export_folder': folder,
                 'delete_after_export': dest != 'none' and raw.get('delete_after_export') is True}
 
     @staticmethod
@@ -233,7 +238,7 @@ class WatchManager:
 
     def add(self, data: dict) -> dict:
         allowed = {'url', 'label', 'interval_h', 'resolution', 'subtitle_mode', 'filters',
-                   'auto_export', 'delete_after_export'}
+                   'auto_export', 'delete_after_export', 'export_folder'}
         if not isinstance(data, dict) or set(data) - allowed:
             raise ValueError('Unknown watch settings')
         url, site = validate_listing_url(data.get('url'))
@@ -281,6 +286,8 @@ class WatchManager:
             if type(data['delete_after_export']) is not bool:
                 raise ValueError('delete_after_export must be true or false')
             out['delete_after_export'] = data['delete_after_export']
+        if 'export_folder' in data:
+            out['export_folder'] = picked_target(data['export_folder'], 'gdrive')
         if 'label' in data:
             if not isinstance(data['label'], str) or len(data['label']) > 80:
                 raise ValueError('Label must be at most 80 characters')
@@ -292,7 +299,7 @@ class WatchManager:
     def update(self, identity: Any, data: Any) -> dict:
         """Edit label / interval / quality / subtitles / export / filters of an existing watch."""
         allowed = {'label', 'interval_h', 'resolution', 'subtitle_mode', 'filters',
-                   'auto_export', 'delete_after_export'}
+                   'auto_export', 'delete_after_export', 'export_folder'}
         if not isinstance(data, dict) or not data or set(data) - allowed:
             raise ValueError('Unknown watch settings')
         opts = self._validate_settings(data)
@@ -399,7 +406,8 @@ class WatchManager:
             live['seen'] = (live['seen'] + fresh)[-MAX_SEEN:]
             settings = {'resolution': live['resolution'], 'subtitle_mode': live['subtitle_mode'],
                         'organize_by_actress': True, 'auto_export': live['auto_export'],
-                        'delete_after_export': live['delete_after_export']}
+                        'delete_after_export': live['delete_after_export'],
+                        'export_folder': live['export_folder']}
             label, watch_url = live['label'], live['url']
             self._save_locked()
 

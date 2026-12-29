@@ -21,7 +21,7 @@ from .library import (
     IMAGE_EXTENSIONS, PHOTO_EXTENSIONS, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, fit_stem, output_path, resolve_safe_path, sanitize_segment,
 )
 from .drive_target import (
-    DriveFileExists, drive_args, drive_hint, drive_join, drive_parts, drive_reason, split_target,
+    DriveFileExists, drive_args, drive_hint, drive_join, drive_parts, is_picked, drive_reason, split_target,
 )
 from .errors import get_logger, log_failure, public_error
 from .photo_batch import PhotoBatch
@@ -808,7 +808,7 @@ class CloudExportRunner(ResumableRunner):
         if dest in {'gdrive', 'both'}:
             drive_parts(remote_folder)
         # Pull & Run hands the picked folder down its steps as text: the ID shows where it is from.
-        picked = picked or (str(remote_folder or '').startswith('{') and bool(split_target(remote_folder)[0]))
+        picked = picked or (str(remote_folder or '').startswith(('{', '//')) and is_picked(remote_folder))
 
         rel_norm = target.relative_to(self.root).as_posix()
         item = {

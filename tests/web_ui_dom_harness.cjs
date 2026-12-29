@@ -17,6 +17,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   focus(options) { this.focusOptions=options;document.activeElement=this; }
+  addEventListener() {}
   setAttribute(key,value) { this[key]=value; }
 }
 const elements=new Map();

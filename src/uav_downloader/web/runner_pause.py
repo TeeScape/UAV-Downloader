@@ -67,12 +67,13 @@ class ExportStep:
 class MuxStep:
     """Pipeline step "then put the subtitles in the file", which exports the result itself."""
 
-    def __init__(self, runner, mux: str, dest: str = 'none', delete_after: bool = False):
+    def __init__(self, runner, mux: str, dest: str = 'none', delete_after: bool = False, folder: str = ''):
         self._runner = runner
-        self.spec = {'mux': mux, 'dest': dest, 'delete_after': bool(delete_after)}
+        self.spec = {'mux': mux, 'dest': dest, 'delete_after': bool(delete_after), 'folder': folder}
 
     def __call__(self, rel_path: str) -> None:
         self._runner.enqueue(rel_path, self.spec['mux'], export_dest=self.spec['dest'],
+                             export_folder=self.spec['folder'],
                              delete_after_export=self.spec['delete_after'],
                              delete_source_after_export=self.spec['delete_after'])
 

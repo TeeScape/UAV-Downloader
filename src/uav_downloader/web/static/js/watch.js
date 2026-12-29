@@ -37,10 +37,12 @@ function watchEditor(w) {
   for (const [v, t] of [["none", "Subtitles: None"], ["th", "Subtitles: Thai"], ["ja", "Subtitles: Japanese"]]) { const o = node("option", t); o.value = v; if (v === w.subtitle_mode) o.selected = true; sub.append(o); }
   const exp = node("select"); exp.setAttribute("aria-label", "Cloud export");
   for (const [v, t] of WATCH_EXPORTS) { const o = node("option", t); o.value = v; if (v === watchExportValue(w)) o.selected = true; exp.append(o); }
+  const folder = node("button", undefined, "drive-pick"); folder.type = "button";
+  driveFolderButton(folder, exp, folder, w.export_folder);
   const save = node("button", "Save", "primary"); save.type = "button";
   const cancel = node("button", "Cancel"); cancel.type = "button";
   save.onclick = async () => {
-    const settings = {label: label.value.trim(), interval_h: Number(iv.value), subtitle_mode: sub.value, ...watchExportSettings(exp.value),
+    const settings = {label: label.value.trim(), interval_h: Number(iv.value), subtitle_mode: sub.value, ...watchExportSettings(exp.value), export_folder: folder.dataset.folder,
       filters: {include: splitWords(inc.value), exclude: splitWords(exc.value), min_minutes: intOrZero(mn.value), max_minutes: intOrZero(mx.value)}};
     save.disabled = true;
     try { notice(""); const data = await api("/api/watch/update", {id: w.id, settings}); watchEditing.delete(w.id); renderWatches(data); notice("Watch updated", true); }
@@ -49,7 +51,7 @@ function watchEditor(w) {
   cancel.onclick = () => { watchEditing.delete(w.id); loadWatches(); };
   const numLabel = (txt, input) => { const l = node("label", undefined, "watch-num"); l.append(txt + " ", input, " min"); return l; };
   const wordLabel = (txt, input) => { const l = node("label", undefined, "watch-num wide"); l.append(txt + " ", input); return l; };
-  box.append(label, wordLabel("Only", inc), wordLabel("Skip", exc), numLabel("Min", mn), numLabel("Max", mx), iv, sub, exp, save, cancel);
+  box.append(label, wordLabel("Only", inc), wordLabel("Skip", exc), numLabel("Min", mn), numLabel("Max", mx), iv, sub, exp, folder, save, cancel);
   return box;
 }
 function renderWatches(data) {
@@ -67,7 +69,7 @@ function renderWatches(data) {
     const meta = node("p", (w.last_check ? "Checked " + fmtTime(w.last_check) : "Not checked yet") + " · " + (w.last_status || "") + " · queued " + (w.total_queued || 0) + " total" + (w.total_filtered ? " · filtered " + w.total_filtered : "") + (w.enabled && w.last_check && w.next_check ? " · next " + fmtTime(w.next_check) : ""), "meta");
     main.append(head, link, meta);
     const chips = watchFilterChips(w.filters);
-    if (w.auto_export && w.auto_export !== "none") chips.push((WATCH_EXPORTS.find(([v]) => v === watchExportValue(w)) || ["", "Export: " + w.auto_export])[1]);
+    if (w.auto_export && w.auto_export !== "none") chips.push((WATCH_EXPORTS.find(([v]) => v === watchExportValue(w)) || ["", "Export: " + w.auto_export])[1] + (w.export_folder ? " · " + driveFolderName(w.export_folder) : ""));
     if (chips.length) { const c = node("div", undefined, "watch-chips"); for (const t of chips) c.append(node("span", t, "lib-badge")); main.append(c); }
     if (watchEditing.has(w.id)) main.append(watchEditor(w));
     const acts = node("div", undefined, "actions");
@@ -95,6 +97,7 @@ function addFormFilters() {
     min_minutes: intOrZero($("watch-min") ? $("watch-min").value : 0), max_minutes: intOrZero($("watch-max") ? $("watch-max").value : 0)};
   return f.include.length || f.exclude.length || f.min_minutes || f.max_minutes ? f : null;
 }
+if ($("watch-folder") && $("watch-export")) driveFolderButton($("watch-folder"), $("watch-export"), $("watch-folder"), "");
 if ($("watch-toggle")) $("watch-toggle").onclick = () => {
   const box = $("watch-new"); if (!box) return;
   box.hidden = !box.hidden;
@@ -104,7 +107,7 @@ if ($("watch-toggle")) $("watch-toggle").onclick = () => {
 if ($("watch-add")) $("watch-add").onclick = async () => {
   const url = ($("watch-url").value || "").trim();
   if (!url) { notice("Paste a listing URL to watch"); return; }
-  const body = {url, interval_h: Number($("watch-interval").value) || 24, subtitle_mode: $("watch-sub").value, ...watchExportSettings($("watch-export") ? $("watch-export").value : "none")};
+  const body = {url, interval_h: Number($("watch-interval").value) || 24, subtitle_mode: $("watch-sub").value, ...watchExportSettings($("watch-export") ? $("watch-export").value : "none"), export_folder: $("watch-folder") ? $("watch-folder").dataset.folder || "" : ""};
   const label = ($("watch-label").value || "").trim(); if (label) body.label = label;
   const filters = addFormFilters(); if (filters) body.filters = filters;
   try {

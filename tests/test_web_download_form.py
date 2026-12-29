@@ -13,7 +13,7 @@ const {source, saved, broken} = JSON.parse(require('node:fs').readFileSync(0, 'u
 const SELECTS = {resolution: ['highest', '1080', '720'], subtitle_mode: ['none', 'th'], auto_enhance: ['none', 'demosaic_hq'],
   auto_mux: ['none', 'softsub'], auto_export: ['none', 'gdrive', 'pikpak', 'both']};
 const els = new Map(), store = new Map(saved === null ? [] : [['uav_download_form', saved]]);
-const make = () => ({value: '', children: [], checkValidity: () => true, dataset: {}, append() {}, setAttribute() {}, querySelectorAll: () => [], replaceChildren(...n) { this.children = n; }});
+const make = () => ({value: '', children: [], checkValidity: () => true, dataset: {}, append() {}, addEventListener() {}, setAttribute() {}, querySelectorAll: () => [], replaceChildren(...n) { this.children = n; }});
 for (const [id, values] of Object.entries(SELECTS)) {
   let i = 0; const el = make();
   el.options = values.map(v => ({textContent: 'label ' + v}));
@@ -34,7 +34,8 @@ const ctx = {document, console, setTimeout: () => 0, clearTimeout() {}, confirm:
 vm.createContext(ctx); vm.runInContext(source, ctx);
 const read = () => ({values: Object.fromEntries([...Object.keys(SELECTS), 'workers', 'limit'].map(k => [k, els.get(k).value])),
   del: els.get('delete_after_export').checked, organize: els.get('organize_by_actress').checked,
-  hidden: els.get('pipeline-note').hidden, chips: els.get('pipeline-note').children.slice(1).map(c => c.textContent)});
+  hidden: els.get('pipeline-note').hidden, folder: document.getElementById('export_folder').textContent, folderHidden: document.getElementById('export_folder_wrap').hidden,
+  chips: els.get('pipeline-note').children.slice(1).map(c => c.textContent)});
 const first = read();
 els.get('auto_export').value = 'gdrive'; els.get('auto_export').onchange();
 els.get('delete_after_export').checked = true; els.get('delete_after_export').onchange();
@@ -43,7 +44,7 @@ els.get('workers').value = '99'; els.get('workers').onchange();
 const add = async (sub, mux, exp, answer) => {
   let asked = null, sent = false;
   ctx.confirm = text => { asked = text; return answer; };
-  ctx.fetch = () => { sent = true; return Promise.reject(new Error('offline')); };
+  ctx.fetch = (_, o) => { sent = true; if (o && o.body) report.body = JSON.parse(o.body); return Promise.reject(new Error('offline')); };
   els.get('workers').value = '4'; document.getElementById('urls').value = 'https://jable.tv/videos/abc-123/';
   els.get('subtitle_mode').value = sub; els.get('auto_mux').value = mux; els.get('auto_export').value = exp;
   await els.get('add').onclick();
@@ -94,6 +95,20 @@ def test_hidden_speed_limit_is_shown_and_delete_needs_an_export():
 def test_unusable_saved_settings_fall_back_to_the_defaults(saved):
     first = _run(saved)['first']
     assert first['values']['auto_export'] == 'none' and first['values']['workers'] == '4' and first['del'] is False
+
+
+def test_the_drive_folder_is_kept_shown_and_sent_with_the_job():
+    out = _run({'auto_export': 'gdrive', 'export_folder': '{1AbCdEfGhIjK}/Movies//New'})
+    assert out['first']['folder'] == 'Movies/New' and out['first']['folderHidden'] is False
+    assert out['first']['chips'] == ['Export: label gdrive: Movies/New']
+    assert json.loads(out['stored'])['export_folder'] == '{1AbCdEfGhIjK}/Movies//New'
+    assert out['body']['jobs'][0]['export_folder'] == '{1AbCdEfGhIjK}/Movies//New'
+
+
+def test_the_drive_folder_is_left_out_when_drive_is_not_chosen():
+    first = _run({'auto_export': 'pikpak', 'export_folder': '/Movies'})['first']
+    assert first['folderHidden'] is True and first['chips'] == ['Export: label pikpak']
+    assert _run()['first']['folder'] == 'Default folder'
 
 
 def test_blocked_browser_storage_does_not_break_the_form():

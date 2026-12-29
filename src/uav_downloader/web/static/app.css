@@ -150,6 +150,8 @@ details>summary{cursor:pointer}
 #watch-new{display:grid;gap:10px;padding-bottom:4px}
 .watch-form,.watch-edit{display:flex;flex-wrap:wrap;gap:8px}
 .watch-form>input,.watch-form>select,.watch-edit>input,.watch-edit>select,.watch-edit>.wide{flex:1 1 100%}
+.drive-pick{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start}
+.watch-form>.drive-pick,.watch-edit>.drive-pick{flex:1 1 100%}
 .watch-num{display:flex;flex:1 1 120px;align-items:center;gap:6px;font-size:var(--fs-s);color:var(--ink-2)}
 .watch-edit{margin-top:8px}
 .watch-row{display:grid;gap:8px;padding:12px 0;border-top:1px solid var(--line)}

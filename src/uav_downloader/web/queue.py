@@ -17,6 +17,7 @@ from uav_downloader import sites
 from uav_downloader.core.storage import StorageWriteError
 from uav_downloader.core.video_identity import MISSAV_VIDEO_HOSTS
 from .download_errors import download_reason
+from .drive_target import picked_target
 from .errors import get_logger, log_failure, public_error
 from .library import VIDEO_EXTENSIONS
 
@@ -29,6 +30,7 @@ MAX_SCHEDULE_AHEAD = 7 * 24 * 3600
 _PERSISTED_SETTINGS = (
     'url', 'resolution', 'max_workers', 'speed_limit_mib', 'organize_by_actress',
     'subtitle_mode', 'auto_enhance', 'auto_mux', 'auto_export', 'delete_after_export',
+    'export_folder',
 )
 TERMINAL = {'completed', 'failed', 'cancelled', 'interrupted'}
 CLEARABLE = {'completed', 'cancelled'}
@@ -230,7 +232,7 @@ def validate_job(raw):
     allowed = {
         'url', 'resolution', 'max_workers', 'speed_limit_mib', 'organize_by_actress',
         'subtitle_mode', 'auto_enhance', 'auto_mux', 'auto_export', 'delete_after_export',
-        'start_at',
+        'export_folder', 'start_at',
     }
     if not isinstance(raw, dict) or set(raw) - allowed:
         raise ValueError('Unknown job settings')
@@ -296,6 +298,7 @@ def validate_job(raw):
             or not isinstance(auto_export, str) or auto_export not in _AUTO_EXPORT_DESTS
             or type(delete_after_export) is not bool):
         raise ValueError('Invalid quality, worker count or speed limit')
+    export_folder = picked_target(raw.get('export_folder', ''), auto_export)
     return {'url': url, 'resolution': resolution, 'max_workers': workers,
             'speed_limit_mib': float(limit), 'organize_by_actress': organize,
             'subtitle_mode': subtitle_mode,
@@ -303,6 +306,7 @@ def validate_job(raw):
             'auto_mux': auto_mux,
             'auto_export': auto_export,
             'delete_after_export': delete_after_export,
+            'export_folder': export_folder,
             'start_at': float(start_at)}
 
 

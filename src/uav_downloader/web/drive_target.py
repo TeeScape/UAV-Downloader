@@ -31,6 +31,25 @@ def split_target(target: str) -> tuple[str, list[str], list[str]]:
     return found.group(1), _names(above), _names(below)
 
 
+def picked_target(value: object, dest: str) -> str:
+    """A folder chosen for automatic exports, checked; '' = the default folder.
+
+    A target without an ID gets '//' in front, so the later steps, which only pass the text on,
+    can still tell that it was chosen on Drive (see is_picked).
+    """
+    if not isinstance(value, str) or len(value) > 1000:
+        raise ValueError('Invalid Google Drive folder')
+    folder_id, _, below = split_target(value)
+    if not value.strip() or dest not in {'gdrive', 'both'}:
+        return ''
+    return value if folder_id else '//' + '/'.join(below)
+
+
+def is_picked(target: str) -> bool:
+    """Chosen on Drive, so it says nothing about PikPak."""
+    return str(target or '').startswith('//') or bool(split_target(target)[0])
+
+
 def drive_parts(target: str) -> list[str]:
     """Folder names of a target, exactly as they are on Drive.
 

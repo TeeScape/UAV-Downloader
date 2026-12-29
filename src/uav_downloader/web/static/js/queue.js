@@ -1,4 +1,36 @@
 "use strict";
+// ---- Google Drive folder for automatic exports ----
+// Kept as the text the server is sent (driveTarget in pikpak.js); "" is the server's default folder.
+function driveFolderPath(target) {
+  const found = /^\{([^}]+)\}\//.exec(target);
+  if (!found) return drivePath(target);
+  const [above, ...below] = target.slice(found[0].length).split("//"), path = drivePath(above);
+  if (path.length) path[path.length - 1].id = found[1];
+  return path.concat(drivePath(below.join("/")));
+}
+function driveFolderName(target) {
+  return target ? target.replace(/^\{[^}]+\}\//, "").split("/").filter(p => p.trim()).join("/") || "My Drive" : "";
+}
+// Makes btn the folder choice of the export menu sel; hides it (or wrap) while Drive is not chosen.
+function driveFolderButton(btn, sel, wrap, target, onPick) {
+  const show = () => {
+    const name = driveFolderName(btn.dataset.folder);
+    btn.textContent = wrap === btn ? "Drive folder: " + (name || "default") : name || "Default folder"; // no label beside it
+    btn.title = (name ? "Google Drive: " + name : "The server's default Google Drive folder") + ". Actress folders are kept inside it.";
+    btn.setAttribute("aria-label", "Google Drive folder: " + (name || "default") + ". Choose another");
+    wrap.hidden = !/^(gdrive|both)/.test(sel.value);
+  };
+  btn.dataset.folder = target || "";
+  sel.addEventListener("change", show);
+  btn.onclick = async () => {
+    const now = btn.dataset.folder;
+    const to = await chooseDriveFolder({title: "Choose a Google Drive folder", okText: "Use this folder", what: "For new videos, sent when they are ready. Actress folders are kept inside it.", start: now ? driveFolderPath(now) : null});
+    if (!to) return;
+    btn.dataset.folder = to.folder; show();
+    if (onPick) onPick();
+  };
+  show();
+}
 // Names of the steps a download goes through, taken from the Add form's own menus.
 function optionText(id, value) {
   const el = $(id), opt = Array.from((el && el.options) || []).find(o => o.value === value);
@@ -10,7 +42,7 @@ function jobSteps(job) {
   if (picked("subtitle_mode")) steps.push([optionText("subtitle_mode", job.subtitle_mode) + " subtitles", 1]);
   if (picked("auto_enhance")) steps.push([optionText("auto_enhance", job.auto_enhance), 2]);
   if (picked("auto_mux")) steps.push([optionText("auto_mux", job.auto_mux), 2]);
-  if (picked("auto_export")) steps.push([optionText("auto_export", job.auto_export), 2]);
+  if (picked("auto_export")) steps.push([optionText("auto_export", job.auto_export) + (job.export_folder ? ": " + driveFolderName(job.export_folder) : ""), 2]);
   return steps;
 }
 // The queue only knows its own two steps; enhance, mux and upload report on the Tasks page.
@@ -189,6 +221,7 @@ function loadForm() {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(FORM_KEY) || "null"); } catch (_) {}
   if (!saved || typeof saved !== "object") return;
+  if ($("export_folder") && typeof saved.export_folder === "string") $("export_folder").dataset.folder = saved.export_folder;
   for (const id of FORM_IDS) {
     const el = $(id), v = saved[id];
     if (!el || v === undefined) continue;
@@ -205,7 +238,12 @@ function saveForm() {
     if (el && el.type === "checkbox") out[id] = el.checked;
     else if (el && el.value !== "" && el.checkValidity()) out[id] = el.value;
   }
+  if ($("export_folder")) out.export_folder = $("export_folder").dataset.folder || "";
   try { localStorage.setItem(FORM_KEY, JSON.stringify(out)); } catch (_) {}
+}
+function formDriveFolder() {
+  const btn = $("export_folder"), sel = $("auto_export");
+  return btn && sel && /^(gdrive|both)$/.test(sel.value) ? btn.dataset.folder || "" : "";
 }
 // Show every step each new download will go through.
 function showPipeline() {
@@ -214,13 +252,14 @@ function showPipeline() {
   const chosen = id => { const el = $(id); return el && el.value && el.value !== "none" ? el.options[el.selectedIndex].textContent : ""; };
   const sub = chosen("subtitle_mode");
   const chips = [sub && sub + " subtitles", chosen("auto_enhance"), chosen("auto_mux")].filter(Boolean), dest = chosen("auto_export"), limit = $("limit") ? Number($("limit").value) : 0;
-  if (dest) chips.push("Export: " + dest);
+  if (dest) chips.push("Export: " + dest + (formDriveFolder() ? ": " + driveFolderName(formDriveFolder()) : ""));
   if (dest && $("delete_after_export") && $("delete_after_export").checked) chips.push("Delete local copy after export");
   if (limit > 0) chips.push("Limit: " + limit + " MiB/s");
   box.hidden = !chips.length;
   box.replaceChildren(node("span", "Download", "step"), ...chips.map(text => node("span", text, "step")));
 }
 loadForm();
+if ($("export_folder") && $("auto_export")) driveFolderButton($("export_folder"), $("auto_export"), $("export_folder_wrap"), $("export_folder").dataset.folder, () => { saveForm(); showPipeline(); });
 showPipeline();
 for (const id of FORM_IDS) if ($(id)) $(id).onchange = () => { saveForm(); showPipeline(); };
 $("add").onclick=async()=>{
@@ -237,7 +276,7 @@ $("add").onclick=async()=>{
     const autoExp=$("auto_export")?$("auto_export").value:"none";
     const delAfter=$("delete_after_export")?$("delete_after_export").checked:false;
     const startAt=scheduleStartAt();
-    const jobs=urls.map(url=>({url,resolution:$("resolution").value,max_workers:Number($("workers").value),speed_limit_mib:Number($("limit").value),organize_by_actress:$("organize_by_actress").checked,subtitle_mode:$("subtitle_mode").value,auto_enhance:autoEnh,auto_mux:autoMux,auto_export:autoExp,delete_after_export:delAfter,start_at:startAt}));
+    const jobs=urls.map(url=>({url,resolution:$("resolution").value,max_workers:Number($("workers").value),speed_limit_mib:Number($("limit").value),organize_by_actress:$("organize_by_actress").checked,subtitle_mode:$("subtitle_mode").value,auto_enhance:autoEnh,auto_mux:autoMux,auto_export:autoExp,export_folder:formDriveFolder(),delete_after_export:delAfter,start_at:startAt}));
     const res=await api("/api/queue",{jobs});
     if(active!==session)return;
     const added=Array.isArray(res.jobs)?res.jobs:[];

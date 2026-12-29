@@ -41,7 +41,7 @@ def finish(tmp_path, monkeypatch):
 def test_the_mux_follows_the_enhance_and_exports_the_result(finish, mux, preset):
     (step,), _ = finish(auto_mux=mux)
     assert isinstance(step, MuxStep)
-    assert step.spec == {'mux': preset, 'dest': 'gdrive', 'delete_after': True}
+    assert step.spec == {'mux': preset, 'dest': 'gdrive', 'delete_after': True, 'folder': ''}
 
 
 def test_mux_works_without_an_export(finish):
@@ -79,7 +79,7 @@ def test_the_mux_step_survives_a_restart(tmp_path, monkeypatch):
     runners[1].restore()
     runners[1]._queue[0][5]('v.out.mp4')
     assert convert.calls == [(('v.out.mp4', 'mux_softsub'), {
-        'export_dest': 'both', 'delete_after_export': True, 'delete_source_after_export': True})]
+        'export_dest': 'both', 'export_folder': '', 'delete_after_export': True, 'delete_source_after_export': True})]
 
 
 def _wait(check):

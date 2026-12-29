@@ -41,6 +41,7 @@
 <label><span>Enhance</span><select id="auto_enhance"><option value="none">None</option><option value="demosaic_hq">De-mosaic HQ</option><option value="demosaic_ultra">De-mosaic Ultra</option><option value="demosaic_fast">De-mosaic Fast</option><option value="upscale_cinema_1080p">Upscale Cinema 1080p</option><option value="upscale_anime_2x">Upscale Anime 2x</option></select></label>
 <label><span>Put subtitles in video</span><select id="auto_mux"><option value="none">None</option><option value="softsub">Softsub MP4</option><option value="hardsub">Hardsub MP4</option></select></label>
 <label><span>Send to cloud</span><select id="auto_export"><option value="none">None</option><option value="gdrive">Google Drive</option><option value="pikpak">PikPak</option><option value="both">Both Clouds</option></select></label>
+<label id="export_folder_wrap" hidden><span>Google Drive folder</span><button id="export_folder" class="drive-pick" type="button">Default folder</button></label>
 <label><span>Start</span><select id="start_when"><option value="now">Now</option><option value="1">In 1 hour</option><option value="3">In 3 hours</option><option value="6">In 6 hours</option><option value="at">At time…</option></select></label>
 <label id="start_time_wrap" hidden><span>Start at (your time)</span><input id="start_time" class="start-time" type="time" value="02:00"></label>
 </div>
@@ -65,6 +66,7 @@
 <select aria-label="Check interval" id="watch-interval" title="Check every"><option value="6">Every 6h</option><option value="12">Every 12h</option><option value="24" selected>Every 24h</option></select>
 <select aria-label="Auto subtitles for new videos" id="watch-sub" title="Auto subtitles"><option value="none">Subtitles: None</option><option value="th">Subtitles: Thai</option><option value="ja">Subtitles: Japanese</option></select>
 <select aria-label="Cloud export for new videos" id="watch-export" title="Cloud export"><option value="none">Export: None</option><option value="gdrive">Export: Google Drive</option><option value="gdrive+delete">Export: Google Drive, delete local</option><option value="pikpak">Export: PikPak</option><option value="pikpak+delete">Export: PikPak, delete local</option><option value="both">Export: Both Clouds</option><option value="both+delete">Export: Both Clouds, delete local</option></select>
+<button id="watch-folder" class="drive-pick" type="button" hidden>Drive folder: default</button>
 <button id="watch-add" class="primary" type="button">Watch</button>
 </div>
 <div class="watch-form watch-filters">

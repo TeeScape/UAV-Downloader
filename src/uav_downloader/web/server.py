@@ -209,6 +209,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         auto_mux = str(job.get('auto_mux') or 'none').strip()
         auto_exp = str(job.get('auto_export') or 'none').strip()
         del_after = bool(job.get('delete_after_export', False))
+        folder = str(job.get('export_folder') or '')
         mux_preset = {'none': '', 'softsub': 'mux_softsub'}.get(auto_mux, 'burn_hardsub')
         # Never mux a leftover .ja.srt in place of the track that failed.
         mux_blocked = bool(mux_preset and job.get('subtitle_error'))
@@ -218,9 +219,9 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                 if mux_blocked:
                     pass
                 elif mux_preset:  # after the enhance: it must not work on burned-in text
-                    cb = MuxStep(convert_runner, mux_preset, auto_exp, del_after)
+                    cb = MuxStep(convert_runner, mux_preset, auto_exp, del_after, folder)
                 elif auto_exp != 'none':
-                    cb = ExportStep(export_runner, auto_exp, delete_after=del_after)
+                    cb = ExportStep(export_runner, auto_exp, folder, del_after)
                 enhance_runner.enqueue(rel_path, auto_enh, preview=False, on_complete=cb)
             elif mux_preset:
                 if mux_blocked:
@@ -228,11 +229,13 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                 convert_runner.enqueue(
                     rel_path, mux_preset,
                     export_dest=auto_exp,
+                    export_folder=folder,
                     delete_after_export=del_after,
                 )
             elif auto_exp != 'none':
                 export_runner.enqueue(
                     rel_path, auto_exp,
+                    remote_folder=folder,
                     include_subtitles=True,
                     delete_after_export=del_after,
                 )
