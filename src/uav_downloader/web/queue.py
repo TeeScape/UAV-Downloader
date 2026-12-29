@@ -44,6 +44,11 @@ _VIDEO_CODE_RE = re.compile(r'(?<![a-z0-9])(fc2-ppv-\d{5,8}|[a-z]{2,8}-\d{2,6})(
 
 
 _XHAMSTER_RE = re.compile(r'https://(?:www\.)?xhamster\.com/', re.IGNORECASE)
+_XHAMSTER_ID_RE = re.compile(r'(?:^|[/-])(xh[A-Za-z0-9]{4,12}|\d{4,12})/?$')
+# Its files end with the ID, also when a long title was cut. A capital or a digit is needed after
+# 'xh', or a title that ends with a word such as 'xhamster' would count.
+_XHAMSTER_FILE_RE = re.compile(r'[ _](xh(?=[a-z]*[A-Z0-9])[A-Za-z0-9]{4,12})(?=\.[^ ]*$)')
+_XHAMSTER_OLD_FILE_RE = re.compile(r'[ _](\d{5,12})(?=\.[^ ]*$)')
 
 # Short outputs this app names itself: owning a clip is not owning the film.
 _CLIP_RE = re.compile(r'\.(trim|preview\d+s|clip\d+s-\d+s)(?=[._])', re.IGNORECASE)
@@ -77,16 +82,27 @@ def video_key(text: str) -> tuple[str, bool] | None:
     """``(code, uncensored)``: the uncensored release is another video, not a duplicate.
 
     Only ``CODE-uncensored…`` counts; the word is also common inside titles.
+    An xHamster address gives its ID: 'top-10' or 'part-12' in the title is no film code.
     """
     if _XHAMSTER_RE.match(str(text or '')):
-        return None  # its addresses are titles: 'top-10' or 'part-12' there is no film code
+        m = _XHAMSTER_ID_RE.search(urlsplit(str(text)).path)
+        return (m.group(1), False) if m else None
     code = extract_video_code(text)
     return (code, f'{code}-uncensored' in str(text).lower()) if code else None
 
 
 def owned_key(file_name: str) -> tuple[str, bool] | None:
     """``video_key`` of a saved film, or None for a clip or preview cut from one."""
-    return None if _CLIP_RE.search(file_name) else video_key(file_name)
+    if _CLIP_RE.search(file_name):
+        return None
+    m = _XHAMSTER_FILE_RE.search(file_name)
+    if m:
+        return m.group(1), False
+    key = video_key(file_name)
+    if key is None:
+        m = _XHAMSTER_OLD_FILE_RE.search(file_name)  # older videos have only digits
+        key = (m.group(1), False) if m else None
+    return key
 
 
 def _scan_existing_videos(root: Path) -> tuple[dict[str, str], dict[tuple[str, bool], str]]:
@@ -206,6 +222,10 @@ def clean_video_url(url: str) -> str:
         return url
 
 
+class BadLink(ValueError):
+    """One link cannot be downloaded; the rest of its list still can."""
+
+
 def validate_job(raw):
     allowed = {
         'url', 'resolution', 'max_workers', 'speed_limit_mib', 'organize_by_actress',
@@ -216,7 +236,7 @@ def validate_job(raw):
         raise ValueError('Unknown job settings')
     url = raw.get('url')
     if not isinstance(url, str) or not 1 <= len(url) <= 2048 or any(ord(c) < 33 for c in url):
-        raise ValueError('Invalid URL')
+        raise BadLink('Invalid URL')
     from . import rapidgator as _rg
     is_rapidgator = _rg.file_id_from_url(url) is not None
     if not is_rapidgator:
@@ -247,7 +267,7 @@ def validate_job(raw):
     except (ValueError, TypeError):
         allowed = host_allowed = False
     if not is_rapidgator and (not allowed or not host_allowed):
-        raise ValueError('Only supported HTTPS video URLs are accepted')
+        raise BadLink('Only supported HTTPS video URLs are accepted')
     resolution = raw.get('resolution', 'highest')
     workers = raw.get('max_workers', 4)
     limit = raw.get('speed_limit_mib', 0)
@@ -515,15 +535,14 @@ class QueueManager:
     def add_checked(self, batch, *, skip_duplicates: bool = True, allow_cloud: bool = False):
         if not isinstance(batch, list) or not 1 <= len(batch) <= 100:
             raise ValueError('Provide 1 to 100 jobs')
-        validated = []
+        validated, refused = [], []
         for raw in batch:
             try:
                 validated.append(validate_job(raw))
-            except ValueError as exc:
-                if len(batch) == 1 or not isinstance(raw, dict) or not isinstance(raw.get('url'), str):
+            except BadLink as exc:
+                if not skip_duplicates or len(batch) == 1 or not isinstance(raw['url'], str):
                     raise
-                # One bad line stops the whole list: say which one.
-                raise ValueError(f"{exc}: {raw['url'][:200]}") from None
+                refused.append({'url': raw['url'], 'reason': f"{exc}: {raw['url'][:200]}", 'cloud': False})
         url_to_rel, key_to_rel = _scan_existing_videos(self.root) if skip_duplicates else ({}, {})
         with self._condition:
             existing_jobs: dict[str, str] = {}
@@ -539,7 +558,7 @@ class QueueManager:
                         existing_jobs.setdefault(key, j['status'])
             seen_batch: set[str] = set()
             to_add = []
-            duplicates = []
+            duplicates = refused
             for settings in validated:
                 u = settings['url']
                 nu = _norm_url(u)
@@ -555,7 +574,7 @@ class QueueManager:
                     else:
                         key = video_key(u)
                         if key in key_to_rel:
-                            dup_reason = f'Duplicate file ({key[0].upper()}): {key_to_rel[key]}'
+                            dup_reason = f'Duplicate file ({key[0] if _XHAMSTER_RE.match(u) else key[0].upper()}): {key_to_rel[key]}'
                         elif not allow_cloud:
                             in_cloud = self.find_in_cloud(u)
                             if in_cloud:

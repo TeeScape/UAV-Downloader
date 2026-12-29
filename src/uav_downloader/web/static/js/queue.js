@@ -254,7 +254,7 @@ $("add").onclick=async()=>{
     if(dups.length){
       const dupMsg=dups.map(d=>d.reason||d.url).join(" | ");
       if(added.length){
-        notice("Added " + added.length + " video(s) · Skipped " + dups.length + " duplicate(s): " + dupMsg, false);
+        notice("Added " + added.length + " video(s) · Skipped " + dups.length + ": " + dupMsg, false);
       }else{
         notice("Not added: " + dupMsg, false);
       }

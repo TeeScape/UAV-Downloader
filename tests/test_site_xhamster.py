@@ -118,5 +118,5 @@ def test_a_codec_that_cannot_be_joined_is_refused(site, monkeypatch):
 def test_duplicates_go_by_the_id_not_by_words_in_the_title():
     assert _norm_url(URL) == _norm_url('https://www.xhamster.com/videos/new-title-xhAb0Cd/')
     assert _norm_url(URL) != _norm_url('https://xhamster.com/videos/a-sample-title-xhAb0Ce')
-    assert video_key('https://xhamster.com/videos/my-top-10-clips-xhAb0Cd') is None
+    assert video_key('https://xhamster.com/videos/my-top-10-clips-xhAb0Cd') == ('xhAb0Cd', False)
     assert video_key('https://123av.com/en/v/ssis-001') == ('ssis-001', False)
