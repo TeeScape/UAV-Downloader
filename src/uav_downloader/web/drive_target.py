@@ -108,12 +108,12 @@ def drive_hint(lines: Iterable[str]) -> str:
 
 
 _LASTING = ('no longer connected', 'full or over its quota', 'no longer there', 'did not arrive', 'file is gone',
-            'not installed', 'is not configured', 'Invalid ')
+            'not installed', 'is not configured', 'invalid ', 'not logged in', 'login', 'not found')
 
 
 def worth_retry(exc: BaseException) -> bool:
     """Could the same upload work later without anybody changing something?"""
-    return not isinstance(exc, (DriveFileExists, FileNotFoundError, PermissionError)) and not any(t in str(exc) for t in _LASTING)
+    return not isinstance(exc, (DriveFileExists, FileNotFoundError, PermissionError)) and not any(t in str(exc).lower() for t in _LASTING)
 
 
 def drive_reason(lines: list[str], code: int | None) -> str:

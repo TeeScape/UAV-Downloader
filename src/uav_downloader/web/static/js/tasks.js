@@ -28,6 +28,7 @@ function renderTasks(d) {
     if (lane.can_pause) acts.append(lane.paused
       ? taskBtn("Resume", "Start the next queued " + lane.label + " task", () => taskAction({kind: lane.kind, action: "resume"}), "primary")
       : taskBtn("Pause", "Let the running task finish, then hold the queue", () => taskAction({kind: lane.kind, action: "pause"})));
+    if (waiting.length > 1) acts.append(taskBtn("Retry all", "Try every failed one again now", () => taskAction({kind: lane.kind, action: "retry"})));
     if (lane.queued.length) acts.append(taskBtn("Clear queue", "Remove every queued " + lane.label + " task (the running one continues)", () => { if (confirm("Remove all queued " + lane.label + " tasks?")) return taskAction({kind: lane.kind, action: "clear"}); }));
     if (lane.running) acts.append(taskBtn("Stop all", "Cancel the running task and clear this queue", () => { if (confirm("Stop the running " + lane.label + " task and clear its queue?")) return taskAction({kind: lane.kind, action: "stop"}); }, "danger"));
     head.append(acts); box.append(head);
@@ -60,15 +61,16 @@ function renderTasks(d) {
     }
     if (waiting.length) {
       const ul = node("ul", undefined, "task-q task-retry");
-      for (const w of waiting) {
+      for (const w of waiting.slice(0, 100)) {
         const li = node("li"), text = node("div", undefined, "task-retry-text"), name = node("span", w.name + (w.detail ? " · " + w.detail : ""), "task-qname");
         name.title = w.name;
-        text.append(name, node("span", "Upload failed, next try " + fmtTime(w.retry_at) + (w.error ? " — " + w.error : ""), "task-idle"));
-        li.append(text, taskBtn("Retry now", "Try this upload again now", () => taskAction({kind: lane.kind, action: "retry", id: w.id})),
-          taskBtn("Remove", "Do not try again; the file stays on the server", () => taskAction({kind: lane.kind, action: "remove", id: w.id}), "danger"));
+        text.append(name, node("span", "Failed, next try " + fmtTime(w.retry_at) + (w.error ? " — " + w.error : ""), "task-idle"));
+        li.append(text, taskBtn("Retry now", "Try this one again now", () => taskAction({kind: lane.kind, action: "retry", id: w.id})),
+          taskBtn("Remove", "Do not try again", () => taskAction({kind: lane.kind, action: "remove", id: w.id}), "danger"));
         ul.append(li);
       }
       box.append(ul);
+      if (waiting.length > 100) box.append(node("p", "and " + (waiting.length - 100) + " more to retry", "task-idle"));
     }
     frag.append(box);
   }

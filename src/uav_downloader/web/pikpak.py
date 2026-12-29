@@ -21,7 +21,7 @@ from .library import PHOTO_EXTENSIONS, VIDEO_EXTENSIONS, sanitize_segment
 from .drive_target import DriveFileExists, drive_args, drive_join, drive_parts, drive_reason
 from .errors import get_logger, log_failure, public_error
 from .photo_batch import PhotoBatch
-from .runner_pause import ExportStep, ResumableRunner
+from .runner_pause import ExportStep, RetryingRunner
 
 _log = get_logger('web.pikpak')
 
@@ -161,7 +161,7 @@ def _bytes_on_disk(path: Path) -> int:
     return best
 
 
-class PikPakPullRunner(ResumableRunner):
+class PikPakPullRunner(RetryingRunner):
     """Queued background PikPak -> VPS downloader with optional convert/upscale/sub/export."""
 
     KIND = 'pikpak'
@@ -208,6 +208,7 @@ class PikPakPullRunner(ResumableRunner):
     def cancel(self) -> dict[str, Any]:
         with self._lock:
             self._queue.clear()
+            self._waiting.clear()
             self._cancelled.set()
             self._current = None  # a cancelled task must not come back after a restart
             self._persist_locked()
@@ -413,6 +414,10 @@ class PikPakPullRunner(ResumableRunner):
                 return
             cancelled = self._cancelled.is_set()
             reason = 'Cancelled by user' if cancelled else public_error(exc, 'Reading the PikPak folder failed')
+            if not cancelled and (isinstance(exc, subprocess.TimeoutExpired) or reason.startswith('PikPak:')) \
+                    and self._wait_for_retry(item, exc, reason):
+                log_failure(_log, 'Reading a PikPak folder failed, trying again later', exc, traceback=False)
+                return
             with self._lock:
                 self._state.update(status='cancelled' if cancelled else 'failed', error=reason, finished_at=int(time.time()))
             if not cancelled:
@@ -424,6 +429,11 @@ class PikPakPullRunner(ResumableRunner):
 
     def _submit(self, item: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
+            if self._still_waiting_locked(item):
+                return self.snapshot()
+            # Sent again by hand: that takes the place of the waiting try.
+            self._waiting = [i for i in self._waiting if any(
+                i.get(k) != item.get(k) for k in ('id', 'folder', 'export_folder', 'direct_gdrive', 'tree'))]
             if self._state.get('status') == 'running' or self._paused or self._worker_busy_locked():
                 self._queue.append(item)
                 self._persist_locked()
@@ -560,6 +570,11 @@ class PikPakPullRunner(ResumableRunner):
             if self._stopping():
                 return
             cancelled = self._cancelled.is_set()
+            if not cancelled and self._wait_for_retry(item, exc, public_error(exc, 'PikPak → Drive failed'), image=image):
+                with self._lock:
+                    self._active_proc = None
+                log_failure(_log, 'PikPak → Google Drive failed, trying again later', exc, traceback=False)
+                return
             with self._lock:
                 self._active_proc = None
                 self._state.update(status='cancelled' if cancelled else 'failed',
@@ -702,6 +717,16 @@ class PikPakPullRunner(ResumableRunner):
             if self._stopping():
                 return
             cancelled = self._cancelled.is_set()
+            cut = item.pop('partial', '')
+            if cut:  # it would pass for a whole video in the Library
+                (self.root / cut).unlink(missing_ok=True)
+            # Once the file is here, only a later step failed: no reason to download it again.
+            if cut and not cancelled and self._wait_for_retry(
+                    item, exc, public_error(exc, 'PikPak download failed'), image=bool(item.get('image'))):
+                with self._lock:
+                    self._active_proc = None
+                log_failure(_log, 'PikPak Pull failed, trying again later', exc, traceback=False)
+                return
             with self._lock:
                 self._active_proc = None
                 self._state.update({

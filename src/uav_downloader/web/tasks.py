@@ -131,16 +131,18 @@ class TaskBoard:
 
     @staticmethod
     def _waiting(r, item_id: str):
-        """The failed upload that waits for its next try, or None."""
+        """The failed transfer that waits for its next try, or None."""
         return next((it for it in getattr(r, '_waiting', ()) if format(id(it), 'x') == item_id), None)
 
     def retry(self, kind: str, item_id: str) -> dict:
+        """Try a waiting task now; all of them without an id."""
         r = self._runner(kind)
         with r._lock:
             item = self._waiting(r, item_id)
-            if item is None:
+            if item_id and item is None:
                 raise ValueError('Task already started or no longer waiting')
-            r.retry_now(item)
+            if getattr(r, '_waiting', None):
+                r.retry_now([item] if item_id else list(r._waiting))
         return self.snapshot()
 
     @staticmethod

@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 
+from .drive_target import worth_retry
 from .errors import get_logger, log_failure
 
 _log = get_logger('runner')
@@ -96,6 +98,7 @@ class ResumableRunner(PausableRunner):
         self._closing = threading.Event()
         self._graceful = False
         self._crashes: dict[str, int] = {}
+        self._waiting: list = []  # only a RetryingRunner puts something here
 
     def _save_item(self, item):
         raise NotImplementedError
@@ -112,7 +115,7 @@ class ResumableRunner(PausableRunner):
         if self._task_store is None or self._closing.is_set():
             return
         jobs = []
-        for item in ([self._current] if self._current is not None else []) + self._queue + getattr(self, '_waiting', []):
+        for item in ([self._current] if self._current is not None else []) + self._queue + self._waiting:
             job = self._save_item(item)
             if job is None:
                 continue
@@ -173,3 +176,76 @@ class ResumableRunner(PausableRunner):
     def _stopping(self) -> bool:
         """For a failed task: was it only the service stopping? systemd kills child processes too."""
         return not self._cancelled.is_set() and self._closing.wait(self.STOP_GRACE)
+
+
+class RetryingRunner(ResumableRunner):
+    """A failed transfer waits in `_waiting` and is tried again after each of RETRY_DELAYS.
+
+    Only the last failure is reported. Items are dicts; `tries`, `retry_at` and `error` are added
+    to one that failed and are saved with it. Set `_retry_timer` up by calling `_init_resume`.
+    """
+
+    RETRY_DELAYS: tuple[float, ...] = (300.0, 1800.0, 7200.0)
+    _retry_timer = None
+
+    def _arm_locked(self) -> None:
+        """Wake up when the next waiting task is due."""
+        if self._retry_timer is not None:
+            self._retry_timer.cancel()
+            self._retry_timer = None
+        if self._waiting and not self._closing.is_set():
+            wait = max(0.0, min(i['retry_at'] for i in self._waiting) - time.time())
+            self._retry_timer = threading.Timer(wait, self._retry_due)
+            self._retry_timer.daemon = True
+            self._retry_timer.start()
+
+    def _retry_due(self) -> None:
+        with self._lock:
+            if self._closing.is_set():
+                return
+            now = time.time()
+            due = [i for i in self._waiting if i['retry_at'] <= now]
+            self._waiting = [i for i in self._waiting if i['retry_at'] > now]
+            for item in due:
+                item['retry_at'] = 0.0
+                if self._state.get('status') == 'running' or self._paused or self._worker_busy_locked():
+                    self._queue.append(item)
+                else:
+                    self._start_locked(item)
+            self._persist_locked()
+            self._arm_locked()
+
+    def retry_now(self, items: list) -> None:
+        with self._lock:
+            for item in items:
+                item['retry_at'] = 0.0
+        self._retry_due()
+
+    def _still_waiting_locked(self, item: dict) -> bool:
+        """A task restored before its next try is due goes back to waiting."""
+        if item.get('retry_at', 0) <= time.time():
+            return False
+        self._waiting.append(item)
+        self._arm_locked()
+        self._persist_locked()
+        return True
+
+    def _wait_for_retry(self, item: dict, exc: Exception, reason: str, *, image: bool = False) -> bool:
+        """Put a failed task aside to be tried again; False when it is over."""
+        tries = item.get('tries', 0)
+        if tries >= len(self.RETRY_DELAYS) or not worth_retry(exc):
+            return False
+        with self._lock:
+            now = time.time()
+            at = now + self.RETRY_DELAYS[tries]
+            if image:  # a set of pictures comes back together, so that it is reported together
+                at = next((i['retry_at'] for i in self._waiting
+                           if i.get('image') and i['tries'] == tries + 1 and i['retry_at'] > now), at)
+            item.update(tries=tries + 1, retry_at=at, error=reason, image=image)
+            self._waiting.append(item)
+            self._state.update({
+                'status': 'failed', 'finished_at': int(now),
+                'error': f'{reason} — trying again in {max(1, round((at - now) / 60))} min',
+            })
+            self._arm_locked()
+        return True
