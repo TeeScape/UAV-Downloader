@@ -158,3 +158,36 @@ def test_the_info_file_matches_another_language_link(tmp_path):
         assert q.add_checked([{'url': 'https://missav.ws/th/ssk-111'}])[0] == []
     finally:
         q.close()
+
+
+JABLE = 'https://jable.tv/videos/iptd-258/'
+
+
+def test_the_same_film_from_another_site_is_one_job(tmp_path):
+    q = _queue(tmp_path)
+    try:
+        added, dups = q.add_checked([{'url': URL}, {'url': JABLE}, {'url': URL + '-uncensored-leak'}])
+        assert [j['url'] for j in added] == [URL, URL + '-uncensored-leak']  # the uncensored release is another video
+        assert dups[0]['reason'] == f'Same video as missav.ws in this list: {JABLE}'
+        for status in ('pending', 'running'):
+            _set(q, added[0]['id'], status=status)
+            again, dups = q.add_checked([{'url': JABLE}], allow_cloud=True)
+            assert again == [] and dups[0]['reason'] == f'Already in queue ({status}) from missav.ws: {JABLE}'
+    finally:
+        q.close()
+
+
+@pytest.mark.parametrize('fields', [
+    {'status': 'failed', 'next_retry_at': 9e9}, {'status': 'failed'}, {'status': 'cancelled'},
+    {'status': 'cancelling'}, {'status': 'interrupted'}, {'status': 'completed'},  # completed, then deleted from disk
+])
+def test_another_site_is_allowed_when_the_first_did_not_deliver(tmp_path, fields):
+    q = _queue(tmp_path)
+    try:
+        first = q.add_checked([{'url': URL}])[0][0]
+        _set(q, first['id'], **fields)
+        added, dups = q.add_checked([{'url': JABLE}])
+        assert len(added) == 1 and dups == []
+        assert len(q.snapshot()['jobs']) == 2
+    finally:
+        q.close()

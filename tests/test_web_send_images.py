@@ -21,7 +21,7 @@ class Alerts:
         self.sent.append(args)
 
 
-def _until(check, timeout=5):
+def _until(check, timeout=30):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         if check():

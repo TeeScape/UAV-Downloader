@@ -546,6 +546,8 @@ class QueueManager:
         url_to_rel, key_to_rel = _scan_existing_videos(self.root) if skip_duplicates else ({}, {})
         with self._condition:
             existing_jobs: dict[str, str] = {}
+            # The same film from another site. A job that failed is left out: another site is the way around it.
+            coming: dict[tuple[str, bool], str] = {}
             ended: dict[str, list] = {}  # gave up, cancelled or interrupted: a new job replaces them
             if skip_duplicates:
                 for j in self._jobs:
@@ -556,6 +558,9 @@ class QueueManager:
                         ended.setdefault(key, []).append(j['id'])
                     else:
                         existing_jobs.setdefault(key, j['status'])
+                        film = video_key(j['url'])
+                        if film and j['status'] in {'pending', 'running'}:
+                            coming.setdefault(film, f"Already in queue ({j['status']}) from {urlsplit(j['url']).hostname}")
             seen_batch: set[str] = set()
             to_add = []
             duplicates = refused
@@ -575,6 +580,8 @@ class QueueManager:
                         key = video_key(u)
                         if key in key_to_rel:
                             dup_reason = f'Duplicate file ({key[0] if _XHAMSTER_RE.match(u) else key[0].upper()}): {key_to_rel[key]}'
+                        elif key in coming:
+                            dup_reason = f'{coming[key]}: {u}'
                         elif not allow_cloud:
                             in_cloud = self.find_in_cloud(u)
                             if in_cloud:
@@ -583,6 +590,9 @@ class QueueManager:
                     duplicates.append({'url': u, 'reason': dup_reason, 'cloud': bool(in_cloud)})
                     continue
                 seen_batch.add(nu)
+                film = video_key(u)
+                if film:
+                    coming.setdefault(film, f'Same video as {urlsplit(u).hostname} in this list')
                 to_add.append(settings)
             replaced = {i for settings in to_add for i in ended.get(_norm_url(settings['url']), ())}
             before = self._jobs
