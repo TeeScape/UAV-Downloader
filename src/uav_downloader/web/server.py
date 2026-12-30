@@ -163,7 +163,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
     )
     retention = retention_mod.Retention(
         state_dir, queue.root, notifier=notifier, history=history_log,
-        is_busy=lambda: bool((lambda b: b['total_running'] + b['total_queued'])(task_board.snapshot())),
+        # A failed upload that waits for its next try needs its local file too.
+        is_busy=lambda: bool((lambda b: b['total_running'] + b['total_queued'] + b['total_waiting'])(task_board.snapshot())),
         autostart=os.environ.get('UAV_RETENTION', '1') != '0',
     )
     health = health_mod.SubtitleHealthCheck(

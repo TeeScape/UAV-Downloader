@@ -19,7 +19,8 @@ from uav_downloader.core.video_identity import MISSAV_VIDEO_HOSTS
 from .download_errors import download_reason
 from .drive_target import picked_target
 from .errors import get_logger, log_failure, public_error
-from .library import VIDEO_EXTENSIONS
+from . import rapidgator
+from .library import VIDEO_EXTENSIONS, XHAMSTER_ID
 
 _log = get_logger('web.queue')
 
@@ -47,9 +48,8 @@ _VIDEO_CODE_RE = re.compile(r'(?<![a-z0-9])(fc2-ppv-\d{5,8}|[a-z]{2,8}-\d{2,6})(
 
 _XHAMSTER_RE = re.compile(r'https://(?:www\.)?xhamster\.com/', re.IGNORECASE)
 _XHAMSTER_ID_RE = re.compile(r'(?:^|[/-])(xh[A-Za-z0-9]{4,12}|\d{4,12})/?$')
-# Its files end with the ID, also when a long title was cut. A capital or a digit is needed after
-# 'xh', or a title that ends with a word such as 'xhamster' would count.
-_XHAMSTER_FILE_RE = re.compile(r'[ _](xh(?=[a-z]*[A-Z0-9])[A-Za-z0-9]{4,12})(?=\.[^ ]*$)')
+# Its files end with the ID, also when a long title was cut.
+_XHAMSTER_FILE_RE = re.compile(rf'[ _]({XHAMSTER_ID})(?=\.[^ ]*$)')
 _XHAMSTER_OLD_FILE_RE = re.compile(r'[ _](\d{5,12})(?=\.[^ ]*$)')
 
 # Short outputs this app names itself: owning a clip is not owning the film.
@@ -93,18 +93,23 @@ def video_key(text: str) -> tuple[str, bool] | None:
     return (code, f'{code}-uncensored' in str(text).lower()) if code else None
 
 
-def owned_key(file_name: str) -> tuple[str, bool] | None:
-    """``video_key`` of a saved film, or None for a clip or preview cut from one."""
+def owned_keys(file_name: str) -> list[tuple[str, bool]]:
+    """Every ``video_key`` a saved film may be asked for by; none for a clip or preview cut from one."""
     if _CLIP_RE.search(file_name):
-        return None
+        return []
     m = _XHAMSTER_FILE_RE.search(file_name)
     if m:
-        return m.group(1), False
-    key = video_key(file_name)
-    if key is None:
-        m = _XHAMSTER_OLD_FILE_RE.search(file_name)  # older videos have only digits
-        key = (m.group(1), False) if m else None
-    return key
+        return [(m.group(1), False)]
+    # Older xHamster videos have only digits. 'Top-10 best moments 1234567.mp4' may be that or a
+    # film with the code top-10: the name does not tell, so it counts as both.
+    m = _XHAMSTER_OLD_FILE_RE.search(file_name)
+    return [key for key in (video_key(file_name), (m.group(1), False) if m else None) if key]
+
+
+def _film_and_site(url: str) -> tuple[tuple[str, bool] | None, str]:
+    """The film an address is for, and its site. No film for Rapidgator: a film can come in several files."""
+    site = urlsplit(_norm_url(url)).hostname or ''
+    return None if site in rapidgator.HOSTS else video_key(url), site
 
 
 def _scan_existing_videos(root: Path) -> tuple[dict[str, str], dict[tuple[str, bool], str]]:
@@ -127,8 +132,7 @@ def _scan_existing_videos(root: Path) -> tuple[dict[str, str], dict[tuple[str, b
             if fp.suffix.lower() in VIDEO_EXTENSIONS:
                 rel = fp.relative_to(root_res).as_posix()
                 videos_by_stem[fp.stem] = fp
-                key = owned_key(fn)
-                if key:
+                for key in owned_keys(fn):
                     key_to_rel.setdefault(key, rel)
         for fn in filenames:
             if not fn.endswith('.info.json') or fn.startswith('.'):
@@ -551,7 +555,8 @@ class QueueManager:
         with self._condition:
             existing_jobs: dict[str, str] = {}
             # The same film from another site. A job that failed is left out: another site is the way around it.
-            coming: dict[tuple[str, bool], str] = {}
+            # Two addresses on one site are two videos (jable: xyz-123 and xyz-123-c).
+            coming: dict[tuple[str, bool], tuple[str, str]] = {}
             ended: dict[str, list] = {}  # gave up, cancelled or interrupted: a new job replaces them
             if skip_duplicates:
                 for j in self._jobs:
@@ -562,9 +567,9 @@ class QueueManager:
                         ended.setdefault(key, []).append(j['id'])
                     else:
                         existing_jobs.setdefault(key, j['status'])
-                        film = video_key(j['url'])
+                        film, site = _film_and_site(j['url'])
                         if film and j['status'] in {'pending', 'running'}:
-                            coming.setdefault(film, f"Already in queue ({j['status']}) from {urlsplit(j['url']).hostname}")
+                            coming.setdefault(film, (site, f"Already in queue ({j['status']}) from {urlsplit(j['url']).hostname}"))
             seen_batch: set[str] = set()
             to_add = []
             duplicates = refused
@@ -573,6 +578,7 @@ class QueueManager:
                 nu = _norm_url(u)
                 dup_reason = None
                 in_cloud = ''
+                film, site = _film_and_site(u)
                 if skip_duplicates:
                     if nu in seen_batch:
                         dup_reason = f'Duplicate URL in batch: {u}'
@@ -584,8 +590,8 @@ class QueueManager:
                         key = video_key(u)
                         if key in key_to_rel:
                             dup_reason = f'Duplicate file ({key[0] if _XHAMSTER_RE.match(u) else key[0].upper()}): {key_to_rel[key]}'
-                        elif key in coming:
-                            dup_reason = f'{coming[key]}: {u}'
+                        elif film in coming and coming[film][0] != site:
+                            dup_reason = f'{coming[film][1]}: {u}'
                         elif not allow_cloud:
                             in_cloud = self.find_in_cloud(u)
                             if in_cloud:
@@ -594,9 +600,8 @@ class QueueManager:
                     duplicates.append({'url': u, 'reason': dup_reason, 'cloud': bool(in_cloud)})
                     continue
                 seen_batch.add(nu)
-                film = video_key(u)
                 if film:
-                    coming.setdefault(film, f'Same video as {urlsplit(u).hostname} in this list')
+                    coming.setdefault(film, (site, f'Same video as {urlsplit(u).hostname} in this list'))
                 to_add.append(settings)
             replaced = {i for settings in to_add for i in ended.get(_norm_url(settings['url']), ())}
             before = self._jobs

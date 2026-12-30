@@ -2,7 +2,7 @@
 import pytest
 
 from uav_downloader.web.cloud_index import CloudIndex
-from uav_downloader.web.queue import QueueManager, clean_video_url, owned_key, validate_job
+from uav_downloader.web.queue import QueueManager, clean_video_url, owned_keys, validate_job
 
 XH = 'https://xhamster.com/videos/a-sample-title-xhAb0Cd'
 
@@ -105,10 +105,21 @@ def test_an_xhamster_file_is_known_by_its_id(tmp_path, name, link, owned):
 
 
 @pytest.mark.parametrize('name, key', [
-    ('SSIS-001 Some title 20240101.mp4', ('ssis-001', False)),
-    ('SSIS-001 found on xhamster.mp4', ('ssis-001', False)),
-    ('My top-10 clips xhAb0Cd.mp4', ('xhAb0Cd', False)),
-    ('no code here.mp4', None),
+    ('Top-10 best moments 1234567.mp4', ['top-10', '1234567']),  # an old xHamster video or a film: both
+    ('SSIS-001 found on xhamster.mp4', ['ssis-001']),
+    ('My top-10 clips xhAb0Cd.mp4', ['xhAb0Cd']),
+    ('no code here.mp4', []),
 ])
 def test_film_codes_still_count_in_other_files(name, key):
-    assert owned_key(name) == key
+    assert owned_keys(name) == [(k, False) for k in key]
+
+
+def test_only_another_site_makes_the_same_film(tmp_path):
+    q = QueueManager(tmp_path / 'dl', tmp_path / 'state', autostart=False)
+    part = 'https://rapidgator.net/file/' + 31 * 'a' + '%d/ABC-123.part%d.rar.html'
+    added, dups = q.add_checked([{'url': part % (i, i)} for i in (1, 2, 3)])
+    assert len(added) == 3 and dups == []
+    jable = 'https://jable.tv/videos/xyz-123'
+    added, dups = q.add_checked([{'url': u} for u in (jable + '/', jable + '-c/', 'https://missav.ws/en/xyz-123')])
+    assert len(added) == 2 and [d['url'] for d in dups] == ['https://missav.ws/en/xyz-123']
+    q.close()

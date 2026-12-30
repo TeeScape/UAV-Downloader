@@ -207,8 +207,7 @@ class PikPakPullRunner(RetryingRunner):
 
     def cancel(self) -> dict[str, Any]:
         with self._lock:
-            self._queue.clear()
-            self._waiting.clear()
+            self._queue.clear()  # not _waiting: those failed, and nobody was told yet
             self._cancelled.set()
             self._current = None  # a cancelled task must not come back after a restart
             self._persist_locked()
@@ -505,13 +504,14 @@ class PikPakPullRunner(RetryingRunner):
                     self._photos.flush()
 
     def _direct_to_gdrive(self, item: dict[str, Any]) -> None:
-        from .converter import _PCT_RE, default_cloud_folder, gdrive_remote, on_drive, rclone_bin
+        from .converter import _PCT_RE, check_drive_folder, default_cloud_folder, gdrive_remote, on_drive, rclone_bin
         image = bool(item.get('image'))
         where = 'Google Drive'
         try:
             folder = drive_join(item.get('export_folder') or default_cloud_folder('gdrive'), item['folder'])
             target = drive_join(folder, item['name'])
             where = f"{gdrive_remote()}:{'/'.join(drive_parts(folder))}"
+            check_drive_folder(folder)
             raw = run_cli('download', item['id'], '--url-only')
             url = next((ln.strip() for ln in reversed(raw.splitlines()) if ln.strip().startswith('https://')), '')
             if not url:

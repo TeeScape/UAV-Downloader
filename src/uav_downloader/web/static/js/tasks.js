@@ -28,9 +28,10 @@ function renderTasks(d) {
     if (lane.can_pause) acts.append(lane.paused
       ? taskBtn("Resume", "Start the next queued " + lane.label + " task", () => taskAction({kind: lane.kind, action: "resume"}), "primary")
       : taskBtn("Pause", "Let the running task finish, then hold the queue", () => taskAction({kind: lane.kind, action: "pause"})));
+    const stay = waiting.length ? " Failed ones that wait for a retry stay." : "";
     if (waiting.length > 1) acts.append(taskBtn("Retry all", "Try every failed one again now", () => taskAction({kind: lane.kind, action: "retry"})));
-    if (lane.queued.length) acts.append(taskBtn("Clear queue", "Remove every queued " + lane.label + " task (the running one continues)", () => { if (confirm("Remove all queued " + lane.label + " tasks?")) return taskAction({kind: lane.kind, action: "clear"}); }));
-    if (lane.running) acts.append(taskBtn("Stop all", "Cancel the running task and clear this queue", () => { if (confirm("Stop the running " + lane.label + " task and clear its queue?")) return taskAction({kind: lane.kind, action: "stop"}); }, "danger"));
+    if (lane.queued.length) acts.append(taskBtn("Clear queue", "Remove every queued " + lane.label + " task (the running one continues)", () => { if (confirm("Remove all queued " + lane.label + " tasks?" + stay)) return taskAction({kind: lane.kind, action: "clear"}); }));
+    if (lane.running) acts.append(taskBtn("Stop all", "Cancel the running task and clear this queue", () => { if (confirm("Stop the running " + lane.label + " task and clear its queue?" + stay)) return taskAction({kind: lane.kind, action: "stop"}); }, "danger"));
     head.append(acts); box.append(head);
     if (lane.running) {
       const r = lane.running, run = node("div", undefined, "task-run");

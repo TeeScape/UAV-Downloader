@@ -37,12 +37,16 @@ def picked_target(value: object, dest: str) -> str:
     A target without an ID gets '//' in front, so the later steps, which only pass the text on,
     can still tell that it was chosen on Drive (see is_picked).
     """
-    if not isinstance(value, str) or len(value) > 1000:
+    # Two more than the 1,000 that can be typed: a saved target comes back here with its '//'.
+    if not isinstance(value, str) or len(value) > 1002:
         raise ValueError('Invalid Google Drive folder')
     folder_id, _, below = split_target(value)
     if not value.strip() or dest not in {'gdrive', 'both'}:
         return ''
-    return value if folder_id else '//' + '/'.join(below)
+    target = value if folder_id else '//' + '/'.join(below)
+    if len(target) > 1002:
+        raise ValueError('Invalid Google Drive folder')
+    return target
 
 
 def is_picked(target: str) -> bool:
@@ -107,13 +111,23 @@ def drive_hint(lines: Iterable[str]) -> str:
     return next((hint for needles, hint in _HINTS if any(n in text for n in needles)), '')
 
 
-_LASTING = ('no longer connected', 'full or over its quota', 'no longer there', 'did not arrive', 'file is gone',
-            'not installed', 'is not configured', 'invalid ', 'not logged in', 'login', 'not found')
+# Our own sentences only: the message can end with rclone's or PikPak's raw line, where a word
+# like 'invalid' or 'login' may come from an error page shown for a moment.
+_LASTING = ('google drive is no longer connected', 'google drive is full or over its quota',
+            'google drive folder is no longer there', 'google drive folder is in the bin',
+            'the file did not arrive', 'the file is gone', 'is not installed on this server', 'is not configured',
+            'invalid google drive folder', 'invalid pikpak', 'not logged in')
+# A sign-in that could not be renewed because the network was down is no lost sign-in.
+_PASSING = ('i/o timeout', 'no such host', 'connection refused', 'connection reset', 'handshake timeout',
+            'temporary failure', 'unexpected eof')
 
 
 def worth_retry(exc: BaseException) -> bool:
     """Could the same upload work later without anybody changing something?"""
-    return not isinstance(exc, (DriveFileExists, FileNotFoundError, PermissionError)) and not any(t in str(exc).lower() for t in _LASTING)
+    if isinstance(exc, (DriveFileExists, FileNotFoundError, PermissionError)):
+        return False
+    text = str(exc).lower()
+    return any(t in text for t in _PASSING) or not any(t in text for t in _LASTING)
 
 
 def drive_reason(lines: list[str], code: int | None) -> str:

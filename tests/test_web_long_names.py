@@ -98,3 +98,12 @@ def test_an_unexpected_crash_sends_an_alert_and_a_history_row(tmp_path, monkeypa
     _wait(lambda: history.calls)
     assert history.calls == [(kind, 'failed', 'v.mp4')]
     assert alerts.calls[0][0] == 'failed' and preset in alerts.calls[0][1] and 'v.mp4: Internal error' in alerts.calls[0][2]
+
+
+def test_a_cut_xhamster_name_keeps_its_id(tmp_path):
+    from uav_downloader.web.queue import owned_keys
+    for vid in ('xhML0Gw', '1234567'):
+        video = tmp_path / (THAI + f' {vid}.mp4')
+        first = output_path(video, '.demosaic-hq', '.mp4')
+        for out in (first, output_path(first, '.softsub', '.mp4')):
+            assert (vid, False) in owned_keys(out.name) and len(out.name.encode()) <= 255

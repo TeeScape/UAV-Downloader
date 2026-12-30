@@ -77,7 +77,7 @@ class MainActivity : ComponentActivity() {
     nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
     progress = findViewById(R.id.progress)
     errorPanel = findViewById(R.id.error_panel)
-    findViewById<Button>(R.id.error_retry).setOnClickListener { retry() }
+    findViewById<Button>(R.id.error_retry).setOnClickListener { load() }
 
     ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.root)) { v, insets ->
       val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -88,7 +88,7 @@ class MainActivity : ComponentActivity() {
     onBackPressedDispatcher.addCallback(this, backCallback)
 
     createWebView()
-    webView.loadUrl(HOME)
+    load()
 
     sharedLinks = savedInstanceState?.getStringArrayList(KEY_LINKS).orEmpty()
     // A task reopened from Recents replays its first intent: do not add that link again.
@@ -182,7 +182,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-      loadFailed = false
+      // loadFailed stays as it is: an HTTP error is reported before this call.
       pageReady = false
       progress.isVisible = true
     }
@@ -217,7 +217,7 @@ class MainActivity : ComponentActivity() {
       val again = lastCrash != 0L && now - lastCrash < 30_000
       lastCrash = now
       if (again) showError(getString(R.string.err_crash_title), getString(R.string.err_crash_body))
-      else webView.loadUrl(HOME)
+      else load()
       return true
     }
   }
@@ -271,8 +271,11 @@ class MainActivity : ComponentActivity() {
     errorPanel.isVisible = true
   }
 
-  /** The error stays up until the page has loaded, so a failed retry does not flash an empty page. */
-  private fun retry() = webView.loadUrl(HOME)
+  /** An error stays up until the page has loaded, so a failed retry does not flash an empty page. */
+  private fun load() {
+    loadFailed = false
+    webView.loadUrl(HOME)
+  }
 
   // ----------------------------------------------------------- downloads
 

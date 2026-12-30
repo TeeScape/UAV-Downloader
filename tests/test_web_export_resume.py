@@ -141,13 +141,47 @@ def test_a_waiting_retry_survives_a_restart_and_does_not_block_others(rig, monke
 
 
 @pytest.mark.parametrize('how', ['remove', 'clear', 'stop'])
-def test_a_waiting_retry_can_be_dropped(rig, monkeypatch, how):
+def test_only_remove_drops_a_waiting_retry(rig, monkeypatch, how):
     r = _again(rig, monkeypatch, 60)
     r.enqueue('a.mp4', 'gdrive')
     _wait(lambda: r._waiting and not r._worker_busy_locked())
     board = TaskBoard({'export': r})
     board.remove('export', board.snapshot()['lanes'][0]['waiting'][0]['id']) if how == 'remove' else getattr(board, how)('export')
-    assert r._waiting == [] and rig.saved() == [] and (rig.root / 'a.mp4').is_file()
+    assert rig.saved() == ([] if how == 'remove' else ['a.mp4']) == [i['rel_path'] for i in r._waiting]
+    assert board.snapshot()['total_waiting'] == len(r._waiting) and (rig.root / 'a.mp4').is_file()
+
+
+def _pikpak(monkeypatch):
+    from uav_downloader.web import pikpak
+    sent = []
+    monkeypatch.setattr(pikpak, 'available', lambda: True)
+    monkeypatch.setattr(converter, 'ensure_pikpak_folder', lambda _p: 'id')
+    monkeypatch.setattr(converter, '_upload_file_to_pikpak', lambda f, *_a, **_k: sent.append((f.name, f.read_bytes())))
+    return sent
+
+
+def test_a_file_is_kept_while_another_upload_of_it_waits(rig, monkeypatch):
+    r, _sent = _again(rig, monkeypatch, 60), _pikpak(monkeypatch)
+    r.enqueue('a.mp4', 'gdrive')
+    _wait(lambda: r._waiting and not r._worker_busy_locked())
+    r.enqueue('a.mp4', 'pikpak', delete_after_export=True)
+    _wait(lambda: rig.history.count() == 1 and not r._worker_busy_locked())
+    assert (rig.root / 'a.mp4').is_file() and r.snapshot()['kept_in_use'] and len(r._waiting) == 1
+
+
+def test_a_corrected_subtitle_reaches_pikpak_when_sent_again(rig, monkeypatch):
+    r, sent = _again(rig, monkeypatch, 60), _pikpak(monkeypatch)
+    (rig.root / 'a.th.srt').write_bytes(b'old')
+    r.enqueue('a.mp4', 'both')
+    _wait(lambda: r._waiting and not r._worker_busy_locked())
+    r.close()
+    (rig.root / 'a.th.srt').write_bytes(b'new one')
+    rig.up.fail = False
+    again = rig.runner()
+    again.restore()  # what was sent survives the restart too
+    again.enqueue('a.mp4', 'both')
+    _wait(lambda: rig.history.count() == 1)
+    assert sent == [('a.mp4', b'x'), ('a.th.srt', b'old'), ('a.th.srt', b'new one')]
 
 
 @pytest.mark.parametrize('text', [

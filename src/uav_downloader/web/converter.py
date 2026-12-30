@@ -162,6 +162,38 @@ def list_drive_folders(path: str = '') -> dict[str, Any]:
     return out
 
 
+_not_binned: dict[str, float] = {}  # folder ID -> when it was last seen outside the bin
+
+
+def check_drive_folder(target: str) -> None:
+    """Refuse a chosen folder that is in the bin: Drive still takes files for its ID, and empties the bin later.
+
+    Listed from the folder above, as a binned folder looks like an empty one. A folder that is not
+    found there at all was moved or renamed; its ID still works.
+    """
+    folder_id, above, _ = split_target(target)
+    if not folder_id or time.monotonic() - _not_binned.get(folder_id, -60.0) < 60.0:
+        return
+    parent = drive_args(gdrive_remote(), '/'.join(above[:-1]))
+    for binned in (False, True):  # --drive-trashed-only lists the other folders too, so it goes second
+        try:
+            proc = subprocess.run(
+                [rclone_bin(), 'lsjson', *parent, '--dirs-only', '--no-modtime', '--no-mimetype',
+                 *(['--drive-trashed-only'] if binned else [])],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            raise ValueError('Google Drive did not answer') from None
+        if proc.returncode == 3:  # the folder above is not there (any more)
+            continue
+        if proc.returncode != 0:
+            raise ValueError(drive_hint(proc.stderr.decode('utf-8', 'replace').splitlines()) or 'Could not read the Google Drive folder')
+        if any(str(i.get('ID') or '').split('\t')[0] == folder_id for i in json.loads(proc.stdout or b'[]')):
+            if binned:
+                raise ValueError('This Google Drive folder is in the bin. Restore it, or choose the folder again')
+            break
+    _not_binned[folder_id] = time.monotonic()
+
+
 def drive_sizes(target: str) -> dict[str, set[int]] | None:
     """{file name: sizes} of one Drive folder, None when the folder is not there."""
     try:
@@ -769,8 +801,7 @@ class CloudExportRunner(RetryingRunner):
 
     def cancel(self) -> dict[str, Any]:
         with self._lock:
-            self._queue.clear()
-            self._waiting.clear()
+            self._queue.clear()  # not _waiting: those failed, and nobody was told yet
             self._cancelled.set()
             self._current = None  # a cancelled task must not come back after a restart
             self._persist_locked()
@@ -902,11 +933,15 @@ class CloudExportRunner(RetryingRunner):
             if percent is not None:
                 self._state['percent'] = max(0, min(100, int(percent)))
 
+    def _needed(self, rel_path: str) -> bool:
+        """Does another task, here or in another lane, still need this local file?"""
+        with self._lock:
+            here = any(i['rel_path'] == rel_path for i in self._queue + self._waiting)
+        return here or self.in_use(rel_path)
+
     def _delete_intermediate(self, rel_path: str) -> None:
         """Delete the video the exported one was made from, with its subtitles, unless something needs it."""
-        with self._lock:
-            queued = any(i['rel_path'] == rel_path for i in self._queue + self._waiting)
-        if queued or self.in_use(rel_path):
+        if self._needed(rel_path):
             return
         try:
             video = resolve_safe_path(self.root, rel_path, must_exist=True)
@@ -957,12 +992,15 @@ class CloudExportRunner(RetryingRunner):
                         if self._cancelled.is_set():
                             raise ValueError('Cancelled by user')
                         self._set_stage(f'pikpak:{fpath.name}', int((done_ops / total_ops) * 100))
-                        if fpath.name not in item['sent']:
+                        info = fpath.stat()
+                        mark = [fpath.name, info.st_size, info.st_mtime_ns]  # a changed file is sent again
+                        if mark not in item['sent']:
                             _upload_file_to_pikpak(fpath, parent_id, on_proc=_set_proc)
-                            item['sent'] = [*item['sent'], fpath.name]
+                            item['sent'] = [*item['sent'], mark]
                         done_ops += 1
                     uploaded_to.append(f'PikPak:/{folder_path}')
                 elif provider == 'gdrive':
+                    check_drive_folder(folder_path)
                     for fpath in files:
                         if self._cancelled.is_set():
                             raise ValueError('Cancelled by user')
@@ -991,7 +1029,7 @@ class CloudExportRunner(RetryingRunner):
                     self.on_uploaded(drive_join(folder_path, target.name))
             cleaned = False
             size = target.stat().st_size if target.is_file() else 0
-            kept = bool(item.get('delete_after_export')) and self.in_use(item['rel_path'])
+            kept = bool(item.get('delete_after_export')) and self._needed(item['rel_path'])
             if item.get('delete_after_export') and not kept:
                 video_path = files[0]
                 # Another video with the same stem (x.mkv beside x.mp4) still

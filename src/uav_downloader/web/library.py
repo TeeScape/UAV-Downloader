@@ -47,19 +47,21 @@ def sanitize_segment(value: str) -> str:
 
 MAX_NAME_BYTES = 255  # ext4; Thai takes 3 bytes per character
 _NAME_ROOM = 30       # for a "_<time>" and the longest companion file, ".uav-subtitles.json"
-_NAME_TAGS_RE = re.compile(r'(?:\.[a-z0-9-]{1,20}){1,3}$')
+# An ID as in xHamster file names. A capital or a digit is needed after 'xh', or a title that
+# ends with a word such as 'xhamster' would count.
+XHAMSTER_ID = r'xh(?=[a-z]*[A-Z0-9])[A-Za-z0-9]{4,12}'
+_NAME_TAGS_RE = re.compile(rf'(?:[ _](?:{XHAMSTER_ID}|[0-9]{{5,12}}))?(?:\.[a-z0-9-]{{1,20}}){{0,3}}$')
 
 
 def fit_stem(stem: str, extra: int) -> str:
     """``stem``, shortened if needed so ``extra`` more bytes still make a legal file name.
 
-    The end of the title goes; the code at the start and tags like ``.demosaic-hq`` stay.
+    The end of the title goes; the code at the start, an xHamster ID and tags like ``.demosaic-hq`` stay.
     """
     room = MAX_NAME_BYTES - extra
     if len(stem.encode('utf-8', 'surrogateescape')) <= room:
         return stem
-    found = _NAME_TAGS_RE.search(stem)
-    tags = found.group() if found else ''
+    tags = _NAME_TAGS_RE.search(stem).group()
     head = stem[:len(stem) - len(tags)].encode('utf-8', 'surrogateescape')[:room - len(tags)]
     return head.decode('utf-8', 'ignore').rstrip(' .') + tags
 

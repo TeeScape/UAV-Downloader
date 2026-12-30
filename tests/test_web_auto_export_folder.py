@@ -20,6 +20,15 @@ def test_the_folder_is_checked_and_marked_as_chosen(value, dest, expected):
     assert not expected or is_picked(expected)
 
 
+def test_the_longest_folder_can_be_loaded_again():
+    text = '/'.join(['a' * 249] * 4)[:1000]
+    for value in (text.ljust(1000, 'b'), '/' + text[:999]):
+        saved = picked_target(value, 'gdrive')
+        assert picked_target(saved, 'gdrive') == saved
+    with pytest.raises(ValueError):
+        picked_target(text.ljust(1000, 'b') + 'c', 'gdrive')
+
+
 def test_a_typed_folder_is_not_marked_as_chosen():
     assert not is_picked('/Movies') and not is_picked('Movies') and not is_picked('')
 
@@ -77,6 +86,7 @@ def test_both_clouds_uses_the_folder_on_drive_only(tmp_path, monkeypatch, folder
     from uav_downloader.web import pikpak
     monkeypatch.setattr(pikpak, 'available', lambda: True)
     monkeypatch.setattr(converter, 'gdrive_available', lambda: True)
+    monkeypatch.setattr(converter, 'check_drive_folder', lambda _t: None)
     seen = {}
     monkeypatch.setattr(converter, 'ensure_pikpak_folder', lambda p: seen.update(pikpak=p) or 'id')
     monkeypatch.setattr(converter, '_upload_file_to_pikpak', lambda *a, **k: None)

@@ -23,6 +23,7 @@ def drive(monkeypatch):
     monkeypatch.setattr(converter, 'gdrive_remote', lambda: 'gdrive')
     monkeypatch.setattr(converter, 'rclone_bin', lambda: 'rclone')
     monkeypatch.setattr(converter, 'default_cloud_folder', lambda kind='gdrive': 'converted')
+    monkeypatch.setattr(converter, '_not_binned', {ID: time.monotonic()})
 
 
 def _until(check, timeout=8):
@@ -320,6 +321,41 @@ def test_an_upload_that_did_not_arrive_keeps_the_local_file(tmp_path, monkeypatc
     runner.enqueue('a.mp4', 'gdrive', remote_folder=T, delete_after_export=True)
     assert _until(lambda: runner._worker_thread is None)
     assert message in runner.snapshot()['error'] and video.exists()
+
+
+@pytest.mark.parametrize('normal, binned, refused', [
+    ([ID], [ID], False), (['other-folder'], ['other-folder', ID + '\tshortcut'], True),
+    (None, [ID], True),  # the folder above is in the bin with it
+    (['other-folder'], ['other-folder'], False)])  # moved: the ID still works
+def test_a_chosen_folder_in_the_bin_is_refused(monkeypatch, normal, binned, refused):
+    monkeypatch.setattr(converter, '_not_binned', {})
+    calls = []
+
+    def run(argv, **_kw):
+        calls.append(argv)
+        ids = binned if '--drive-trashed-only' in argv else normal
+        return SimpleNamespace(returncode=3 if ids is None else 0, stderr=b'', stdout=json.dumps([{'ID': i} for i in ids or []]).encode())
+    monkeypatch.setattr(converter.subprocess, 'run', run)
+    if refused:
+        with pytest.raises(ValueError, match='in the bin') as exc:
+            converter.check_drive_folder(T + '//New')
+        assert not drive_target.worth_retry(exc.value)
+    else:
+        converter.check_drive_folder(T + '//New')
+        done = len(calls)
+        converter.check_drive_folder(T)  # asked a moment ago
+        assert len(calls) == done
+    assert calls[0][2] == 'gdrive:Movies'
+    converter.check_drive_folder('/Movies')  # no ID: found by name, so never a binned one
+
+
+def test_a_binned_folder_gets_nothing_and_the_local_file_stays(export, monkeypatch):
+    def binned(_target):
+        raise ValueError('This Google Drive folder is in the bin. Restore it, or choose the folder again')
+    monkeypatch.setattr(converter, 'check_drive_folder', binned)
+    export.runner.enqueue('Star/a.mp4', 'gdrive', remote_folder=T, delete_after_export=True)
+    assert export.done() and export.sent == [] and (export.root / 'Star/a.mp4').is_file()
+    assert export.runner.snapshot()['status'] == 'failed' and export.runner._waiting == []
 
 
 # --- names -------------------------------------------------------------------------------------

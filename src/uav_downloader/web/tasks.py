@@ -112,7 +112,8 @@ class TaskBoard:
             lanes.append({'kind': kind, 'label': LABELS[kind], 'running': running, 'queued': queued, 'waiting': waiting, 'last': last,
                           'paused': paused, 'can_pause': callable(getattr(r, 'pause', None))})
         return {'lanes': lanes, 'total_running': sum(1 for l in lanes if l['running']),
-                'total_queued': sum(len(l['queued']) for l in lanes)}
+                'total_queued': sum(len(l['queued']) for l in lanes),
+                'total_waiting': sum(len(l['waiting']) for l in lanes)}
 
     def uses(self, rel_path: str, *, ignore: str = '') -> bool:
         """True when a running or queued task (other than kind `ignore`) works on this file."""
@@ -177,9 +178,7 @@ class TaskBoard:
     def clear(self, kind: str) -> dict:
         r = self._runner(kind)
         with r._lock:
-            r._queue.clear()
-            if getattr(r, '_waiting', None):
-                r._waiting.clear()
+            r._queue.clear()  # not _waiting: those failed, and nobody was told yet
             self._persist(r)
         return self.snapshot()
 
@@ -203,6 +202,6 @@ class TaskBoard:
         return self.snapshot()
 
     def stop(self, kind: str) -> dict:
-        """Cancel the running task and its queue (the runner's own cancel)."""
+        """Cancel the running task and its queue (the runner's own cancel); failed ones still wait."""
         self._runner(kind).cancel()
         return self.snapshot()

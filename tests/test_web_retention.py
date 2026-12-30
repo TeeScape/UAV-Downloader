@@ -192,3 +192,23 @@ def test_task_starting_mid_cleanup_stops_deleting(env):
     res = r.scan(delete=True)
     assert res['busy'] and res['deleted'] == 1 and (a.exists() != b.exists())
     assert logged  # the one deleted file is still logged
+
+
+def test_the_server_deletes_nothing_while_a_failed_upload_waits(tmp_path, monkeypatch):
+    from uav_downloader.web import server
+    from uav_downloader.web.queue import QueueManager
+    made = {}
+    for mod, cls in ((server.retention_mod, 'Retention'), (server.converter_mod, 'CloudExportRunner')):
+        real = getattr(mod, cls)
+        monkeypatch.setattr(mod, cls, lambda *a, _r=real, _n=cls, **k: made.setdefault(_n, _r(*a, **k)))
+    q = QueueManager(tmp_path / 'out', tmp_path / 'state', autostart=False)
+    s = server.make_server('127.0.0.1', 0, 'test-only-Z9k2W5m8P3r6D1v4J7x0N2c5', q)
+    try:
+        assert not made['Retention']._is_busy()
+        made['CloudExportRunner']._waiting.append(
+            {'rel_path': 'a.mp4', 'dest': 'pikpak', 'retry_at': 9e9, 'error': 'x'})
+        assert made['Retention']._is_busy()
+    finally:
+        made['CloudExportRunner']._waiting.clear()
+        s.server_close()
+        q.close()

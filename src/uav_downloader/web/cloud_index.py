@@ -18,7 +18,7 @@ from typing import Callable
 from .drive_target import drive_args, drive_label
 from .errors import get_logger, log_failure
 from .library import VIDEO_EXTENSIONS
-from .queue import owned_key, video_key
+from .queue import owned_keys, video_key
 
 REFRESH_SECONDS = 6 * 3600
 RETRY_SECONDS = 30 * 60
@@ -52,8 +52,7 @@ class CloudIndex:
     def _index_locked(self) -> None:
         self._keys = {}
         for name in self._names:
-            key = owned_key(name.rsplit('/', 1)[-1])
-            if key:
+            for key in owned_keys(name.rsplit('/', 1)[-1]):
                 self._keys.setdefault(key, name)
 
     def _save_locked(self) -> None:

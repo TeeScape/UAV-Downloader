@@ -117,8 +117,8 @@ def test_sending_again_by_hand_replaces_the_waiting_try_and_cancel_drops_it(rig)
     r.enqueue('vid1', direct_gdrive=True)
     _wait(lambda: len(rig.sent) == 2 and r._waiting and _idle(r))
     assert len(r._waiting) == 1 and r._waiting[0]['tries'] == 1
-    r.cancel()
-    assert r._waiting == [] and rig.saved() == []
+    r.cancel()  # stops what runs and is queued; the failed one still waits
+    assert len(r._waiting) == 1 and rig.saved() == ['vid1.mp4']
 
 
 def test_failed_pictures_come_back_together_and_make_one_history_row(rig):
@@ -164,5 +164,9 @@ def test_reading_a_folder_is_tried_again_only_when_pikpak_did_not_answer(rig, mo
 
 def test_which_failures_are_worth_another_try():
     assert worth_retry(ValueError('dial tcp: i/o timeout'))
+    # A page shown for a moment, or a sign-in that could not be renewed without a network.
+    for text in ("Google Drive upload failed: invalid character '<' looking for beginning of value", 'PikPak: see /auth/login',
+                 'Google Drive is no longer connected. Reconnect it (couldn\'t fetch token: dial tcp: i/o timeout)'):
+        assert worth_retry(ValueError(text))
     for text in ('Invalid Google Drive folder', 'PikPak: Not logged in', 'Google Drive is full or over its quota'):
         assert not worth_retry(ValueError(text))
