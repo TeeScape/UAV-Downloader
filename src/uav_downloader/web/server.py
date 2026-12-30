@@ -176,7 +176,7 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
     )
     disk_fc = disk_forecast_mod.DiskForecast(
         state_dir, queue.root, notifier=notifier, history=history_log,
-        threshold_alert=lambda: metrics_mod.check_disk_alert(metrics_mod.system_metrics(queue.root), notifier),
+        threshold_alert=lambda: metrics_mod.check_disk_alert(metrics_mod.system_metrics(queue.root), notifier, queue.root),
         autostart=os.environ.get('UAV_DISK_FORECAST', '1') != '0',
     )
     watch_mgr = watch_mod.WatchManager(state_dir, queue, history=history_log, notifier=notifier)

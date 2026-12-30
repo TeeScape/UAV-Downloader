@@ -11,6 +11,7 @@ import time
 _cpu_lock = threading.Lock()
 _prev_cpu: tuple[int, int] | None = None
 _disk_alert_lock = threading.Lock()
+TASK_RESERVE_BYTES = 3 * 1024 ** 3  # stays free when a conversion, enhancement or PikPak pull starts
 _last_disk_alert_at: float = 0.0
 _DISK_ALERT_COOLDOWN_S = 6 * 3600
 
@@ -164,7 +165,33 @@ def system_metrics(download_root: Path) -> dict:
     }
 
 
-def check_disk_alert(metrics: dict, notifier) -> bool:
+def require_space(folder: Path, need: float) -> None:
+    """Refuse a job that would leave the disk (shared with every other site here) almost full.
+
+    ``need`` is a guess at what the job writes. UAV_DISK_FLOOR_GB=0 turns this off, as it does
+    for downloads. Unknown free space never refuses.
+    """
+    from .queue import _parse_disk_floor
+    keep = min(_parse_disk_floor(), TASK_RESERVE_BYTES)
+    if keep <= 0:
+        return
+    try:
+        free = shutil.disk_usage(folder).free
+    except OSError:
+        return
+    if free < need + keep:
+        gb = 1024 ** 3
+        raise ValueError(f'Not enough disk space: {free / gb:.1f} GB free, this needs about '
+                         f'{need / gb:.1f} GB and {keep / gb:.0f} GB must stay free')
+
+
+def disk_advice(download_root: Path) -> str:
+    """What to do about a filling disk: Temp Cleanup is no help when other programs fill it."""
+    return (f'Downloads here use {_dir_size_bytes(Path(download_root)) / 1e9:.1f} GB. If that is not much, '
+            'something else on the server is filling the disk; otherwise free space or run Temp Cleanup.')
+
+
+def check_disk_alert(metrics: dict, notifier, download_root: Path) -> bool:
     """Send a cooldown-guarded webhook alert when disk space is critically low."""
     global _last_disk_alert_at
     if not metrics.get('disk_warning'):
@@ -183,7 +210,7 @@ def check_disk_alert(metrics: dict, notifier) -> bool:
     notifier.notify(
         'disk_warning',
         'Low Disk Space Warning',
-        f'Free disk space is {free_gb} GB ({used_pct}% used). Run Temp Cleanup or free space.',
+        f'Free disk space is {free_gb} GB ({used_pct}% used). {disk_advice(download_root)}',
     )
     return True
 

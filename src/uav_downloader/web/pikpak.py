@@ -20,6 +20,7 @@ from typing import Any, Callable
 from .library import PHOTO_EXTENSIONS, VIDEO_EXTENSIONS, sanitize_segment
 from .drive_target import DriveFileExists, drive_args, drive_join, drive_parts, drive_reason
 from .errors import get_logger, log_failure, public_error
+from .metrics import require_space
 from .photo_batch import PhotoBatch
 from .runner_pause import ExportStep, RetryingRunner
 
@@ -619,6 +620,7 @@ class PikPakPullRunner(RetryingRunner):
             self._persist_locked()
         err_file = tempfile.TemporaryFile(mode='w+b')
         try:
+            require_space(dest_dir, size or 0)
             proc = subprocess.Popen(
                 [cli_bin(), 'download', item['id'], '-o', str(out)],
                 stdout=subprocess.DEVNULL,

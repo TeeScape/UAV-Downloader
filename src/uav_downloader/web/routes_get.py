@@ -87,7 +87,7 @@ def _system(ctx):
     fc = ctx.disk_fc.estimate(free=sys_data.get('disk_free') or None)
     sys_data['disk_growth_per_day'] = fc['growth_bytes_per_day']
     sys_data['disk_full_in_hours'] = fc['full_in_hours']
-    metrics_mod.check_disk_alert(sys_data, ctx.notifier)
+    metrics_mod.check_disk_alert(sys_data, ctx.notifier, ctx.queue.root)
     return sys_data
 
 

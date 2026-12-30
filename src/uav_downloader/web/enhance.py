@@ -21,6 +21,7 @@ from typing import Any
 
 from .library import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, fit_stem, output_path, resolve_safe_path
 from .errors import get_logger, log_failure, public_error
+from .metrics import require_space
 from .runner_pause import ExportStep, MuxStep, ResumableRunner
 
 _log = get_logger('web.enhance')
@@ -1351,6 +1352,8 @@ class EnhanceRunner(ResumableRunner):
             ):
                 raise ValueError('Cancelled by user')
             heavy_acquired = True
+            # The steps in between are kept until the end, next to the result. A clip is small.
+            require_space(video.parent, 0 if preview or clip_dur > 0 else video.stat().st_size * 3)
             source = video
             kind = spec['kind']
             final_target = (tmp_dir / 'enhanced_final.mp4') if compare_sbs else out_path

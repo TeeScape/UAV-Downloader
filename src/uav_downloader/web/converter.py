@@ -24,6 +24,7 @@ from .drive_target import (
     DriveFileExists, drive_args, drive_hint, drive_join, drive_parts, is_picked, drive_reason, split_target,
 )
 from .errors import get_logger, log_failure, public_error
+from .metrics import require_space
 from .photo_batch import PhotoBatch
 from .runner_pause import ExportStep, ResumableRunner, RetryingRunner
 
@@ -1362,6 +1363,8 @@ class ConvertRunner(ResumableRunner):
                 if not acquire_heavy_lock(self._heavy_lock, self._cancelled, _on_wait):
                     raise ValueError('Cancelled by user')
                 heavy_acquired = True
+            # A copied stream keeps its size; an encoded one can grow, e.g. from HEVC to H.264.
+            require_space(video.parent, video.stat().st_size * (2 if heavy_acquired else 1))
             with self._lock:
                 self._state['stage'] = strategy
                 self._state['percent'] = 1

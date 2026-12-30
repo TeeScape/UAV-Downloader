@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from .metrics import disk_advice
+
 SAMPLE_SECONDS = 30 * 60
 FIRST_SAMPLE_DELAY = 120
 KEEP_SECONDS = 7 * 24 * 3600
@@ -111,7 +113,7 @@ class DiskForecast:
             return
         self._last_alert = now
         gb_day = (result.get('growth_bytes_per_day') or 0) / 1e9
-        msg = f'At the current rate (+{gb_day:.1f} GB/day) the disk will be full in about {hours:.0f} h. Free space or run Temp Cleanup.'
+        msg = f'At the current rate (+{gb_day:.1f} GB/day) the disk will be full in about {hours:.0f} h. {disk_advice(self.root)}'
         if self._notifier is not None:
             self._notifier.notify('disk_warning', 'Disk filling up fast', msg)
         if self._history is not None:
