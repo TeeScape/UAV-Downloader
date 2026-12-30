@@ -1,8 +1,9 @@
 """Background disk watcher: low-space alerts without an open browser, plus a fill-rate forecast.
 
 Samples used bytes every 30 min into state/disk_history.json (7 days kept). A least-squares
-slope over the last 24 h gives GB/day; when free space would run out within
-UAV_DISK_FORECAST_HOURS (default 24) a webhook alert fires (6 h cooldown, re-armed on recovery).
+slope over the last 24 h, or over the last 3 h when that is lower (the filling has slowed or
+space is being freed), gives GB/day; when free space would run out within
+UAV_DISK_FORECAST_HOURS (default 24) a webhook alert fires (6 h cooldown, kept across restarts).
 """
 from __future__ import annotations
 
@@ -20,8 +21,10 @@ SAMPLE_SECONDS = 30 * 60
 FIRST_SAMPLE_DELAY = 120
 KEEP_SECONDS = 7 * 24 * 3600
 WINDOW_SECONDS = 24 * 3600
+RECENT_SECONDS = 3 * 3600
 MIN_SPAN_SECONDS = 6 * 3600
 ALERT_COOLDOWN_SECONDS = 6 * 3600
+HISTORY_NAME = 'Disk forecast'
 
 
 def forecast_hours() -> float:
@@ -32,9 +35,22 @@ def forecast_hours() -> float:
 
 
 def growth_per_second(samples: list[list[float]], now: float) -> float | None:
-    """Least-squares slope of used bytes over the recent window; None if too little data."""
+    """How fast the disk fills now: the day's slope, or the last hours' when that is lower.
+
+    The day alone keeps announcing a full disk long after the filling stopped or the
+    space was freed. None if there is too little data.
+    """
     pts = [(t, u) for t, u in samples if now - t <= WINDOW_SECONDS]
     if len(pts) < 3 or pts[-1][0] - pts[0][0] < MIN_SPAN_SECONDS:
+        return None
+    day = _slope(pts)
+    recent = _slope([(t, u) for t, u in pts if now - t <= RECENT_SECONDS])
+    return day if day is None or recent is None else min(day, recent)
+
+
+def _slope(pts: list[tuple[float, float]]) -> float | None:
+    """Least-squares slope of used bytes; None with fewer than 3 samples."""
+    if len(pts) < 3:
         return None
     n = len(pts)
     mt = sum(t for t, _ in pts) / n
@@ -68,6 +84,10 @@ class DiskForecast:
                                  if isinstance(t, (int, float)) and isinstance(u, (int, float))]
         except (OSError, ValueError, TypeError):
             pass
+        if history is not None:
+            # A restart must not repeat an alert that was just sent.
+            self._last_alert = max((float(e.get('ts') or 0) for e in history.list(limit=100000)
+                                    if e.get('name') == HISTORY_NAME), default=0.0)
         if autostart:
             threading.Thread(target=self._loop, daemon=True, name='uav-disk-forecast').start()
 
@@ -107,7 +127,6 @@ class DiskForecast:
     def _maybe_alert(self, result: dict, now: float) -> None:
         hours = result.get('full_in_hours')
         if hours is None or hours > forecast_hours():
-            self._last_alert = 0.0
             return
         if self._last_alert and now - self._last_alert < ALERT_COOLDOWN_SECONDS:
             return
@@ -117,7 +136,7 @@ class DiskForecast:
         if self._notifier is not None:
             self._notifier.notify('disk_warning', 'Disk filling up fast', msg)
         if self._history is not None:
-            self._history.record('disk', 'failed', 'Disk forecast', detail=msg)
+            self._history.record('disk', 'failed', HISTORY_NAME, detail=msg)
 
     def _loop(self) -> None:
         time.sleep(FIRST_SAMPLE_DELAY)

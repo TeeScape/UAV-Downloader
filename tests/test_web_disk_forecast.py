@@ -57,3 +57,43 @@ def test_shrinking_disk_has_no_eta(tmp_path):
         disk['used'] = (50 - h) * GB
         r = fc.sample()
     assert r['growth_bytes_per_day'] < 0 and r['full_in_hours'] is None
+
+
+def test_no_alert_once_the_disk_stopped_filling(tmp_path):
+    """A day of filling, then space is freed: the day's slope still rises, the disk does not."""
+    clock, disk, n = {'t': 0.0}, {'used': 0.0, 'free': 500 * GB}, _Notifier()
+    fc = _make(tmp_path, disk, clock, notifier=n)
+    for h in range(0, 21):
+        clock['t'], disk['used'] = h * 3600, h * 4 * GB
+        fc.sample()
+    disk['free'] = 20 * GB
+    for h in range(21, 25):
+        clock['t'], disk['used'] = h * 3600, disk['used'] - GB
+        n.sent.clear()
+        r = fc.sample()
+    assert r['full_in_hours'] is None and n.sent == []
+
+
+def test_restart_does_not_repeat_the_alert(tmp_path):
+    class _History:
+        def __init__(self):
+            self.rows = []
+
+        def list(self, *, limit=300):
+            return self.rows[::-1]
+
+        def record(self, kind, status, name, *, detail=''):
+            self.rows.append({'ts': clock['t'], 'kind': kind, 'name': name})
+
+    clock, disk, n, hist = {'t': 0.0}, {'used': 0.0, 'free': 20 * GB}, _Notifier(), _History()
+    fc = _make(tmp_path, disk, clock, notifier=n, history=hist)
+    for h in range(1, 9):
+        clock['t'], disk['used'] = h * 3600, h * 2 * GB
+        fc.sample()
+    assert len(n.sent) == 1
+    for hours, alerts in ((1, 1), (6, 2)):      # soon after a restart: quiet; 6 h later: again
+        clock['t'] += hours * 3600
+        disk['used'] += hours * 2 * GB
+        fc = _make(tmp_path, disk, clock, notifier=n, history=hist)
+        fc.sample()
+        assert len(n.sent) == alerts

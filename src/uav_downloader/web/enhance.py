@@ -520,7 +520,11 @@ def build_watermark_remove_argv(
 
 
 def probe_video_metrics(path: Path) -> tuple[int, int, float]:
-    """Return (width, height, fps) using ffprobe, with safe defaults."""
+    """Return (width, height, fps) as shown on screen, using ffprobe, with safe defaults.
+
+    Phones store an upright video lying down plus a rotation, and ffmpeg turns the
+    frames before any filter sees them: the stored size would be the wrong way round.
+    """
     ffprobe = shutil.which('ffprobe')
     if not ffprobe:
         return 1280, 720, 30.0
@@ -528,7 +532,7 @@ def probe_video_metrics(path: Path) -> tuple[int, int, float]:
         proc = subprocess.run(
             [
                 ffprobe, '-v', 'error', '-select_streams', 'v:0',
-                '-show_entries', 'stream=width,height,avg_frame_rate',
+                '-show_entries', 'stream=width,height,avg_frame_rate:stream_side_data=rotation',
                 '-of', 'json', str(path),
             ],
             stdout=subprocess.PIPE,
@@ -540,6 +544,9 @@ def probe_video_metrics(path: Path) -> tuple[int, int, float]:
         stream = (data.get('streams') or [{}])[0]
         width = int(stream.get('width') or 1280)
         height = int(stream.get('height') or 720)
+        turned = next((float(d['rotation']) for d in stream.get('side_data_list') or [] if 'rotation' in d), 0.0)
+        if round(turned / 90) % 2:
+            width, height = height, width
         rate = str(stream.get('avg_frame_rate') or '30/1')
         if '/' in rate:
             num, den = rate.split('/', 1)
