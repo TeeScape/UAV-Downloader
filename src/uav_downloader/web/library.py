@@ -216,14 +216,15 @@ def scan_library(root: Path, subtitle_task: dict | None = None) -> dict:
 
         subtitles_by_stem: dict[str, list[dict]] = {}
         name_set = set(filenames)
+        rel_prefix = folder_label + '/' if folder_label else ''
         for fname in sorted(filenames):
             if fname.startswith('.'):
                 continue
-            fpath = current / fname
-            if fpath.is_symlink():
-                continue
             sub = _subtitle_lang_and_stem(fname)
             if sub is not None:
+                fpath = current / fname
+                if fpath.is_symlink():
+                    continue
                 lang, stem = sub
                 try:
                     st = fpath.stat()
@@ -232,16 +233,16 @@ def scan_library(root: Path, subtitle_task: dict | None = None) -> dict:
                 subtitles_by_stem.setdefault(stem, []).append({
                     'lang': lang,
                     'name': fname,
-                    'path': fpath.relative_to(root_resolved).as_posix(),
+                    'path': rel_prefix + fname,
                     'size': st.st_size,
                     'mtime': int(st.st_mtime),
                 })
 
         for fname in sorted(filenames):
-            if fname.startswith('.'):
+            if fname.startswith('.') or os.path.splitext(fname)[1].lower() not in VIDEO_EXTENSIONS:
                 continue
             fpath = current / fname
-            if fpath.is_symlink() or fpath.suffix.lower() not in VIDEO_EXTENSIONS:
+            if fpath.is_symlink():
                 continue
             try:
                 st = fpath.stat()
@@ -256,6 +257,7 @@ def scan_library(root: Path, subtitle_task: dict | None = None) -> dict:
             if not actresses and folder_label and folder_label != 'Unknown':
                 actresses = [folder_label.split('/')[0]]
             subs = subtitles_by_stem.get(fpath.stem, [])
+            cover = find_cover(current, fpath.stem, name_set)
             stem_low = fpath.stem.lower()
             badges: list[str] = []
             if any(s['lang'] == 'th' for s in subs):
@@ -275,7 +277,7 @@ def scan_library(root: Path, subtitle_task: dict | None = None) -> dict:
             if '.trim' in stem_low:
                 badges.append('Trim')
             videos.append({
-                'path': fpath.relative_to(root_resolved).as_posix(),
+                'path': rel_prefix + fname,
                 'name': fpath.name,
                 'stem': fpath.stem,
                 'folder': folder_label,
@@ -290,8 +292,7 @@ def scan_library(root: Path, subtitle_task: dict | None = None) -> dict:
                 ),
                 'url': str(info.get('url') or ''),
                 'code': video_code(fpath.name),
-                'cover': (lambda c: (current / c).relative_to(root_resolved).as_posix() if c else '')(
-                    find_cover(current, fpath.stem, name_set)),
+                'cover': rel_prefix + cover if cover else '',
             })
 
     _mark_variants(videos)

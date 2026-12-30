@@ -1,4 +1,5 @@
 """Small same-origin authenticated HTTP surface, deliberately not a file server."""
+import gzip
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +26,7 @@ from .library import (
     srt_to_vtt,
 )
 from . import auth as auth_mod
+from .compress import StaticAsset, accepts_gzip, etag_matches, worth_gzip
 from . import converter as converter_mod
 from . import enhance as enhance_mod
 from . import filemanager as filemanager_mod
@@ -59,6 +61,17 @@ MAX_BODY = 256 * 1024
 MAX_SUBTITLE_BODY = MAX_SUBTITLE_BYTES + 4096
 MAX_TEXT_BODY = filemanager_mod.MAX_TEXT_BYTES + 4096
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB
+
+# Compressed and fingerprinted once, when the server starts.
+STATIC_ASSETS = {
+    '/': StaticAsset(HTML, 'text/html; charset=utf-8'),
+    '/app.css': StaticAsset(CSS, 'text/css; charset=utf-8'),
+    '/favicon.svg': StaticAsset(FAVICON_SVG, 'image/svg+xml; charset=utf-8'),
+    '/favicon.ico': StaticAsset(FAVICON_SVG, 'image/svg+xml; charset=utf-8'),
+    **{path: StaticAsset(text, 'text/javascript; charset=utf-8') for path, text in JS_FILES.items()},
+    **{path: StaticAsset(data, 'font/woff2', 'public, max-age=604800')
+       for path, data in FONT_FILES.items()},
+}
 
 
 def validate_token(value):
@@ -446,10 +459,16 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                 payload = json.dumps(payload, ensure_ascii=True).encode()
             elif isinstance(payload, str):
                 payload = payload.encode('utf-8')
+            extra_headers = dict(extra_headers or {})
+            if 'Content-Encoding' not in extra_headers and worth_gzip(kind, len(payload)):
+                extra_headers['Vary'] = 'Accept-Encoding'
+                if accepts_gzip(self.headers.get('Accept-Encoding')):
+                    payload = gzip.compress(payload, 5, mtime=0)
+                    extra_headers['Content-Encoding'] = 'gzip'
             self.send_response(status)
             self.send_header('Content-Type', kind)
-            self.send_header('Content-Length', str(len(payload)))
-            extra_headers = dict(extra_headers or {})
+            if status != 304:
+                self.send_header('Content-Length', str(len(payload)))
             self.send_header('Cache-Control', extra_headers.pop('Cache-Control', 'no-store'))
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Referrer-Policy', 'no-referrer')
@@ -463,6 +482,17 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
                     self.send_header(hk, hv)
             self.end_headers()
             self.wfile.write(payload)
+
+        def _send_static(self, asset):
+            headers = {'Cache-Control': asset.cache, 'ETag': asset.etag}
+            if asset.gz is not None:
+                headers['Vary'] = 'Accept-Encoding'
+            if etag_matches(self.headers.get('If-None-Match'), asset.etag):
+                self._send(304, b'', asset.kind, headers)
+            elif asset.gz is not None and accepts_gzip(self.headers.get('Accept-Encoding')):
+                self._send(200, asset.gz, asset.kind, {**headers, 'Content-Encoding': 'gzip'})
+            else:
+                self._send(200, asset.raw, asset.kind, headers)
 
         def _guard(self):
             hosts = self.headers.get_all('Host', [])
@@ -539,16 +569,8 @@ def make_server(host, port, token, queue, allowed_hosts=None, *, username=None, 
         def _do_get(self):
             if not self._guard():
                 return
-            static = {'/': (HTML, 'text/html; charset=utf-8'),
-                      '/app.css': (CSS, 'text/css; charset=utf-8'),
-                      **{path: (text, 'text/javascript; charset=utf-8')
-                         for path, text in JS_FILES.items()},
-                      '/favicon.svg': (FAVICON_SVG, 'image/svg+xml; charset=utf-8'),
-                      '/favicon.ico': (FAVICON_SVG, 'image/svg+xml; charset=utf-8')}
-            if self.path in static:
-                self._send(200, *static[self.path])
-            elif self.path in FONT_FILES:
-                self._send(200, FONT_FILES[self.path], 'font/woff2', {'Cache-Control': 'public, max-age=604800'})
+            if self.path in STATIC_ASSETS:
+                self._send_static(STATIC_ASSETS[self.path])
             elif self.path in routes_get.GET_ROUTES:
                 if self._auth():
                     self._send(200, routes_get.GET_ROUTES[self.path](get_ctx))
