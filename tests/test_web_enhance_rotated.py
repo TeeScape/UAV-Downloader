@@ -44,3 +44,21 @@ def test_zone_lands_where_it_was_drawn(clip, tmp_path):
     xs, ys = [p[0] for p in dark], [p[1] for p in dark]
     assert abs(min(xs) - 80) <= 2 and abs(max(xs) - 119) <= 2      # no black bars, zone in place
     assert abs(min(ys) - 80) <= 2 and abs(max(ys) - 159) <= 2
+
+
+@pytest.mark.parametrize("size,preset,scale", [
+    ((720, 1280), "upscale_cinema_1080p", 1.5),     # upright: 1080x1920, not 900x1600
+    ((1280, 720), "upscale_cinema_1080p", 1.5),
+    ((360, 640), "upscale_cinema_1080p", 3.0),
+    ((720, 1280), "upscale_cinema_4k", 3.0),
+    ((1080, 1920), "upscale_cinema_1080p", 1.25),   # already there: only the detail pass
+])
+def test_cinema_size_counts_the_short_side(tmp_path, monkeypatch, size, preset, scale):
+    (tmp_path / "clip.mp4").write_bytes(b"x")
+    runner, asked = enhance.EnhanceRunner(tmp_path), []
+    monkeypatch.setattr(enhance, "probe_video_metrics", lambda _p: (*size, 30.0))
+    monkeypatch.setattr(runner, "_run_ffmpeg_checked", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "_run_face_restore", lambda *a, **k: False)
+    monkeypatch.setattr(runner, "_run_upscale", lambda *a, **k: asked.append(k["scale"]))
+    runner._run_one(tmp_path / "clip.mp4", "clip.mp4", preset)
+    assert asked == [scale]

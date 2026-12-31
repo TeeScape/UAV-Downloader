@@ -1479,8 +1479,9 @@ class EnhanceRunner(ResumableRunner):
                         )
                         stage_in = denoised
                     if 'target_height' in spec:
-                        _, src_h, _ = probe_video_metrics(stage_in)
-                        scale = compute_smart_scale(src_h, int(spec['target_height']))
+                        # "1080p" is the short side: an upright 1080p video is 1080x1920.
+                        src_w, src_h, _ = probe_video_metrics(stage_in)
+                        scale = compute_smart_scale(min(src_w, src_h), int(spec['target_height']))
                     else:
                         scale = float(spec.get('scale', 2.0))
                     upscaled = tmp_dir / 'upscaled.mp4'
